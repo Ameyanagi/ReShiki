@@ -33,7 +33,11 @@ fn documented_and_compiled_commands_match_the_build() {
         .iter()
         .map(|spec| spec.name)
         .filter(|name| {
-            cfg!(any(feature = "xtb", feature = "mlip")) || !matches!(*name, "ts" | "simulate")
+            cfg!(any(feature = "xtb", feature = "mlip"))
+                || !matches!(
+                    *name,
+                    "ts" | "download-model" | "simulate" | "crystal-search"
+                )
         })
         .filter(|name| {
             cfg!(feature = "xtb")

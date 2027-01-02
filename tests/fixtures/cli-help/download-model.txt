@@ -1,0 +1,11 @@
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli download-model pet-oam-l
+
+Download the official PET-OAM-L checkpoint from Hugging Face (about 772 MB)
+and verify its SHA-256 digest before installing it in ReShiki's mlip-models
+directory. A matching file is reused offline. A different file is left intact
+and the command fails. No Python interpreter is required.
+
+Print one JSON receipt with model, path, weights_sha256, bytes and license.
+A warning indicates when RESHIKI_PET_MODEL overrides the downloaded file.
+Neither simulate nor crystal-search downloads weights automatically.

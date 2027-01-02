@@ -117,6 +117,246 @@ fn test_crystal_stress_matches_strain_derivative() {
 }
 
 #[test]
+fn search_stagnation_never_counts_as_convergence() {
+    // Constant energy and nonzero opposing forces exercise the noisy plateau
+    // fallback. The budget and the force criterion still apply after switching.
+    let (positions, cell) = fcc(3.2);
+    let opts = CellOptOptions {
+        max_steps: 24,
+        ..Default::default()
+    };
+    let mut frames = vec![];
+    let converged = minimize_cell(
+        positions,
+        cell,
+        &[],
+        &opts,
+        CellMethod::SearchLbfgs,
+        &Cancel::default(),
+        |frame| frames.push(frame),
+        |_, _| {
+            Ok(Point {
+                energy_ev: 0.,
+                forces_ev_per_ang: vec![[1., 0., 0.], [-1., 0., 0.], [0.; 3], [0.; 3]],
+                stress_gpa: Some([[0.; 3]; 3]),
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(converged, CellStop::StepLimit);
+    assert_eq!(frames.last().unwrap().step, opts.max_steps);
+    let dx = |i: usize| frames[i].positions_ang[0][0] - frames[i - 1].positions_ang[0][0];
+    assert!(dx(21) < dx(20));
+    assert!(dx(22) > dx(21));
+}
+
+#[test]
+fn only_search_trial_overlaps_are_recoverable() {
+    let (positions, cell) = fcc(3.2);
+    for (method, overlap, at) in [
+        (CellMethod::SearchLbfgs, true, 2),
+        (CellMethod::SearchLbfgs, false, 2),
+        (CellMethod::CrystalLbfgs, true, 2),
+        (CellMethod::Fire, true, 2),
+        (CellMethod::SearchLbfgs, true, 1),
+    ] {
+        let search = matches!(method, CellMethod::SearchLbfgs);
+        let mut calls = 0;
+        let mut frames = vec![];
+        let result = minimize_cell(
+            positions.clone(),
+            cell,
+            &[],
+            &CellOptOptions::default(),
+            method,
+            &Cancel::default(),
+            |f| frames.push(f),
+            |_, _| {
+                calls += 1;
+                if calls == at {
+                    return Err(if overlap {
+                        Failure::AtomOverlap("overlap".into())
+                    } else {
+                        Failure::Other("backend failure".into())
+                    });
+                }
+                Ok(Point {
+                    energy_ev: 0.,
+                    forces_ev_per_ang: vec![[1., 0., 0.]; 4],
+                    stress_gpa: Some([[0.; 3]; 3]),
+                })
+            },
+        );
+        assert_eq!(calls, at);
+        assert_eq!(frames.len(), at - 1);
+        match (search, overlap, at) {
+            (true, true, 2) => assert_eq!(result.unwrap(), CellStop::AtomOverlap),
+            (_, true, _) => assert!(matches!(result, Err(Failure::AtomOverlap(_)))),
+            _ => assert!(matches!(result, Err(Failure::Other(_)))),
+        }
+    }
+}
+
+#[test]
+fn cell_noise_allowance_cannot_accumulate_across_accepted_steps() {
+    let (positions, cell) = fcc(3.2);
+    for method in [
+        CellMethod::CrystalLbfgs,
+        CellMethod::Fire,
+        CellMethod::SearchLbfgs,
+    ] {
+        let mut calls = 0;
+        let mut high = 0_f64;
+        let stop = minimize_cell(
+            positions.clone(),
+            cell,
+            &[],
+            &CellOptOptions::default(),
+            method,
+            &Cancel::default(),
+            |f| high = high.max(f.energy_ev),
+            |_, _| {
+                // Two individually admissible 15 meV jumps. After the second
+                // jump a flat gradient must not turn the drift into success.
+                let energy_ev = 0.015 * calls.min(2) as f64;
+                calls += 1;
+                let f = if calls > 2 { 0. } else { 1. };
+                Ok(Point {
+                    energy_ev,
+                    forces_ev_per_ang: vec![[f, 0., 0.], [-f, 0., 0.], [0.; 3], [0.; 3]],
+                    stress_gpa: Some([[0.; 3]; 3]),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(stop, CellStop::RejectedSteps);
+        assert!(high <= 0.020);
+    }
+}
+
+#[test]
+fn search_reports_volume_and_stress_stalls_without_relaxing_thresholds() {
+    let (positions, cell) = fcc(3.2);
+    for (cusp, expected) in [(true, CellStop::Stalled), (false, CellStop::VolumeLimit)] {
+        let mut last = None;
+        let stop = minimize_cell(
+            positions.clone(),
+            cell,
+            &[],
+            &CellOptOptions::default(),
+            CellMethod::SearchLbfgs,
+            &Cancel::default(),
+            |f| last = Some(f),
+            |_, c| {
+                let stress = if !cusp {
+                    15.
+                } else if c[0][0] >= cell[0][0] {
+                    0.5
+                } else {
+                    -0.5
+                };
+                Ok(Point {
+                    energy_ev: if cusp { 0. } else { volume(c) },
+                    forces_ev_per_ang: vec![[0.; 3]; 4],
+                    stress_gpa: Some([[stress, 0., 0.], [0.; 3], [0.; 3]]),
+                })
+            },
+        )
+        .unwrap();
+        let f = last.unwrap();
+        assert_eq!(stop, expected);
+        assert!(f.step < 300 && f.stress_max_gpa > 0.1);
+    }
+}
+
+#[test]
+fn lbfgs_relaxes_atoms_and_strain_at_full_precision() {
+    let (mut positions, cell) = fcc(3.2);
+    positions[1][0] += 0.06;
+    positions[3][2] -= 0.04;
+    let initial = morse_crystal(&positions, cell);
+    let opts = CellOptOptions {
+        fmax_ev_per_ang: 0.01,
+        smax_gpa: 0.02,
+        ..Default::default()
+    };
+    for method in [CellMethod::SearchLbfgs, CellMethod::CrystalLbfgs] {
+        let mut last = None;
+        let converged = minimize_cell(
+            positions.clone(),
+            cell,
+            &[],
+            &opts,
+            method,
+            &Cancel::default(),
+            |frame| last = Some(frame),
+            |r, c| Ok(morse_crystal(r, c)),
+        )
+        .unwrap();
+        let last = last.unwrap();
+        assert_eq!(
+            converged,
+            CellStop::Converged,
+            "stopped at step {}",
+            last.step
+        );
+        assert!(last.stress_max_gpa <= opts.smax_gpa);
+        assert!(last.fmax_ev_per_ang <= opts.fmax_ev_per_ang);
+        assert!(volume(last.cell_ang) > 1.05 * volume(cell));
+        assert!(last.energy_ev < initial.energy_ev);
+    }
+}
+
+#[test]
+fn crystal_strain_step_is_independent_of_supercell_repetitions() {
+    // Repeat a crystal at fixed density under the same uniaxial stress.
+    // Before L-BFGS has any history, doubling the volume must not halve
+    // the fractional strain. A fixed atom still follows the cell.
+    let mut strains = Vec::new();
+    for repeats in [3, 5, 6, 8] {
+        let n = repeats * repeats * repeats;
+        let side = 2.5 * repeats as f64;
+        let cell = [[side, 0., 0.], [0., side, 0.], [0., 0., side]];
+        let positions = (0..n)
+            .map(|i| {
+                [i % repeats, i / repeats % repeats, i / (repeats * repeats)]
+                    .map(|j| 2.5 * j as f64)
+            })
+            .collect();
+        let mut last = None;
+        let stop = minimize_cell(
+            positions,
+            cell,
+            &[1],
+            &CellOptOptions {
+                max_steps: 1,
+                ..Default::default()
+            },
+            CellMethod::CrystalLbfgs,
+            &Cancel::default(),
+            |frame| last = Some(frame),
+            |_, c| {
+                let mut forces = vec![[0.; 3]; n];
+                forces[1][0] = 1.;
+                Ok(Point {
+                    energy_ev: -0.5 * volume(c) / GPA_PER_EV_PER_ANG3,
+                    forces_ev_per_ang: forces,
+                    stress_gpa: Some([[-0.5, 0., 0.], [0.; 3], [0.; 3]]),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(stop, CellStop::StepLimit);
+        let last = last.unwrap();
+        let stretch = last.cell_ang[0][0] / side;
+        assert!(stretch > 1.);
+        assert!((last.positions_ang[1][0] - 2.5 * stretch).abs() < 1e-12);
+        strains.push(stretch - 1.);
+    }
+    assert!(strains.iter().all(|s| (s - strains[0]).abs() < 1e-12));
+}
+
+#[test]
 fn pressurized_bulk_relaxes_to_zero_pressure() {
     // Equilibrium a ≈ 3.28 Å for this potential; 3.2 Å is under ~15 GPa.
     let (mut positions, cell) = fcc(3.2);
@@ -181,35 +421,44 @@ fn slab_relaxes_in_plane_and_keeps_vacuum_axis_and_frozen_heights() {
         smax_gpa: 0.02,
         max_steps: 800,
     };
-    let (converged, frames) = cell_opt(
-        positions.clone(),
-        cell,
-        &fixed,
-        &opts,
-        &Cancel::default(),
-        &mut |_| {},
-        |r, c| Ok(morse_crystal(r, c)),
-    )
-    .unwrap();
-    let last = frames.last().unwrap();
-    assert!(converged, "not converged after {} steps", last.step);
-    assert_eq!(last.cell_ang[2], cell[2], "c vector must be preserved");
-    assert_eq!(last.cell_ang[0][2], 0.0);
-    assert_eq!(last.cell_ang[1][2], 0.0);
-    assert!(
-        last.cell_ang[0][0] > a + 0.05,
-        "in-plane a = {}",
-        last.cell_ang[0][0]
-    );
-    for &i in &fixed {
-        assert_eq!(last.positions_ang[i][2], positions[i][2]);
-        // Frozen atoms keep their fractional in-plane coordinates.
-        let frac = |r: &[f64; 3], cell: &Mat3| [r[0] / cell[0][0], r[1] / cell[1][1]];
-        let (frac0, frac1) = (
-            frac(&positions[i], &cell),
-            frac(&last.positions_ang[i], &last.cell_ang),
+    for method in [CellMethod::Fire, CellMethod::CrystalLbfgs] {
+        let mut last = None;
+        let stop = minimize_cell(
+            positions.clone(),
+            cell,
+            &fixed,
+            &opts,
+            method,
+            &Cancel::default(),
+            |frame| last = Some(frame),
+            |r, c| Ok(morse_crystal(r, c)),
+        )
+        .unwrap();
+        let last = last.unwrap();
+        assert_eq!(
+            stop,
+            CellStop::Converged,
+            "not converged after {} steps",
+            last.step
         );
-        assert!((frac0[0] - frac1[0]).abs() < 1e-9 && (frac0[1] - frac1[1]).abs() < 1e-9);
+        assert_eq!(last.cell_ang[2], cell[2], "c vector must be preserved");
+        assert_eq!(last.cell_ang[0][2], 0.0);
+        assert_eq!(last.cell_ang[1][2], 0.0);
+        assert!(
+            last.cell_ang[0][0] > a + 0.05,
+            "in-plane a = {}",
+            last.cell_ang[0][0]
+        );
+        for &i in &fixed {
+            assert_eq!(last.positions_ang[i][2], positions[i][2]);
+            // Frozen atoms keep their fractional in-plane coordinates.
+            let frac = |r: &[f64; 3], cell: &Mat3| [r[0] / cell[0][0], r[1] / cell[1][1]];
+            let (frac0, frac1) = (
+                frac(&positions[i], &cell),
+                frac(&last.positions_ang[i], &last.cell_ang),
+            );
+            assert!((frac0[0] - frac1[0]).abs() < 1e-9 && (frac0[1] - frac1[1]).abs() < 1e-9);
+        }
     }
 }
 
@@ -332,6 +581,37 @@ fn oblique_slab_keeps_frozen_fractional_coordinates() {
             let expected = row_mul(f, &frame.cell_ang);
             assert!(r.iter().zip(expected).all(|(x, y)| (x - y).abs() < 1e-10));
         }
+    }
+}
+
+#[test]
+fn cell_cancel_precedes_initial_and_converged_returns() {
+    let (positions, cell) = fcc(3.3);
+    for before_start in [true, false] {
+        let cancel = Cancel::default();
+        if before_start {
+            cancel.cancel();
+        }
+        let mut calls = 0;
+        let result = minimize_cell(
+            positions.clone(),
+            cell,
+            &[],
+            &CellOptOptions::default(),
+            CellMethod::CrystalLbfgs,
+            &cancel,
+            |_| cancel.cancel(),
+            |r, _| {
+                calls += 1;
+                Ok(Point {
+                    energy_ev: 0.,
+                    forces_ev_per_ang: vec![[0.; 3]; r.len()],
+                    stress_gpa: Some([[0.; 3]; 3]),
+                })
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "Calculation canceled");
+        assert_eq!(calls, usize::from(!before_start));
     }
 }
 
@@ -957,4 +1237,136 @@ fn worker_cell_opt_and_md_on_orb_v3_omat() {
             .iter()
             .all(|f| f.pressure_gpa.is_some_and(f64::is_finite))
     );
+}
+
+#[cfg(feature = "pet-native")]
+fn pet_crystal() -> (Job, Mat3) {
+    let cell = [
+        [3.282334, 0., 0.],
+        [-1.641167, 2.842585, 0.],
+        [1.641167, 0.947528, 6.069100],
+    ];
+    let job = Job {
+        optimize: false,
+        frequencies: false,
+        masses: None,
+        isotope_labels: vec![],
+        numbers: vec![8, 8, 46, 79],
+        positions: vec![
+            [0., 1.895056, 0.971924],
+            [3.282334, 1.895057, 5.097197],
+            [0., 0., 0.000018],
+            [0., 1.895057, 3.034510],
+        ],
+        charge: 0,
+        uhf: 0,
+        method: Method::Mlip,
+        conventions: reshiki_xtb_worker::protocol::Conventions::Axtb,
+        scf: Default::default(),
+        solvent: None,
+        threads: 2,
+        fixed: vec![],
+        tight: false,
+        topology: None,
+        mlip: None,
+        max_steps: None,
+        properties: None,
+        thermo: Default::default(),
+    };
+    (job, cell)
+}
+
+#[cfg(feature = "pet-native")]
+#[test]
+#[ignore = "requires the official PET-OAM-L v0.1.1 checkpoint"]
+fn pet_relaxation_preserves_constraints_and_checks_residuals() {
+    let model = FixedModel::Pet(PetConfig::from_env(None).unwrap());
+    for variable in [false, true] {
+        let (mut job, cell) = pet_crystal();
+        job.positions[2] = [0.; 3];
+        job.positions[3][0] += 0.06;
+        job.fixed = vec![2];
+        job.tight = !variable;
+        job.max_steps = Some(80);
+        let opts = CellOptOptions {
+            max_steps: 80,
+            ..Default::default()
+        };
+        let result = model
+            .relax(job, cell, variable.then_some(opts), &Cancel::default())
+            .unwrap();
+        let last = result.frames.last().unwrap();
+        assert!(result.converged, "{last:?}");
+        assert!(result.frames.iter().all(|f| f.positions_ang[2] == [0.; 3]));
+        assert!(last.energy_ev < result.frames[0].energy_ev);
+        assert!(result.evaluations >= result.frames.len());
+        assert_eq!(result.frames.len(), last.step + 1);
+        if variable {
+            assert_ne!(last.cell_ang, cell);
+            assert!(last.fmax_ev_per_ang <= opts.fmax_ev_per_ang);
+            assert!(last.stress_max_gpa <= opts.smax_gpa);
+        } else {
+            assert_eq!(last.cell_ang, cell);
+            let limit = reshiki_optimize::Level::Tight.criteria().max_gradient;
+            assert!(
+                last.max_gradient_ev_per_ang.unwrap() <= limit * HARTREE_TO_EV / ANGSTROM_PER_BOHR
+            );
+        }
+    }
+}
+
+/// Exercise the production fixed-cell integrator without a thermostat. The
+/// CLI's Langevin thermostat exchanges heat, so total energy there can drift.
+#[cfg(feature = "pet-native")]
+#[test]
+#[ignore = "requires the official PET-OAM-L v0.1.1 checkpoint"]
+fn pet_nve_conserves_total_energy() {
+    let model = FixedModel::Pet(PetConfig::from_env(None).unwrap());
+    let backend = model.backend();
+    let (job, cell) = pet_crystal();
+    let atoms = job.numbers.len() as f64;
+    let steps = 1000;
+    let mut start = std::time::Instant::now();
+    let md = run_nvt_md_sampled(
+        Path::new(""),
+        MdJob {
+            job,
+            fixed_cell: Some((model, cell)),
+        },
+        MdOptions {
+            temperature: MdTemperature::constant(300.),
+            timestep_fs: 0.5,
+            friction_per_fs: 0.,
+            steps,
+            seed: 42,
+        },
+        1,
+        &Cancel::default(),
+        |step| {
+            if step.step == 0 {
+                start = std::time::Instant::now();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(md.frames.len(), steps + 1);
+    assert_eq!(md.engine.name, "reshiki-pet");
+    assert_eq!(md.backend_label, backend);
+    let total = |frame: &MdFrame| frame.potential_ev + frame.kinetic_ev;
+    let initial = total(&md.frames[0]);
+    let drift = |frame: &MdFrame| 1000. * (total(frame) - initial) / atoms;
+    let mut peak = 0.0_f64;
+    for frame in &md.frames {
+        assert!(total(frame).is_finite());
+        assert!(frame.pressure_gpa.is_some_and(f64::is_finite));
+        peak = peak.max(drift(frame).abs());
+    }
+    eprintln!(
+        "{}: {:.3} ms/step after step 0, drift {:+.6}, peak {:.6} meV/atom",
+        md.backend_label,
+        start.elapsed().as_secs_f64() * 1000. / steps as f64,
+        drift(md.frames.last().unwrap()),
+        peak
+    );
+    assert!(peak < 1., "NVE deviation {peak} meV/atom");
 }

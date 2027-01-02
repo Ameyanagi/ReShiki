@@ -1,0 +1,5152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>__RESHIKI_TITLE__</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f8fb;
+        --surface: #ffffff;
+        --surface-2: #f1f5f9;
+        --surface-3: #e2e8f0;
+        --border: #d8e1ec;
+        --border-strong: #b6c4d6;
+        --text: #0f172a;
+        --text-muted: #475569;
+        --text-soft: #64748b;
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.12);
+        --teal: #0f766e;
+        --teal-bright: #14b8a6;
+        --teal-soft: rgba(15, 118, 110, 0.12);
+        --amber: #b45309;
+        --amber-bright: #f59e0b;
+        --amber-soft: rgba(180, 83, 9, 0.13);
+        --danger: #b91c1c;
+        --danger-soft: rgba(185, 28, 28, 0.1);
+        --canvas-bg: #fafcff;
+        --canvas-grid: rgba(15, 23, 42, 0.06);
+        --cell-front: rgba(15, 23, 42, 0.52);
+        --cell-back: rgba(15, 23, 42, 0.2);
+        --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+        --radius: 10px;
+        --font-sans:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #0b1120;
+          --surface: #111827;
+          --surface-2: #182235;
+          --surface-3: #243249;
+          --border: #26354d;
+          --border-strong: #3b5070;
+          --text: #f1f5f9;
+          --text-muted: #94a3b8;
+          --text-soft: #64748b;
+          --accent: #60a5fa;
+          --accent-soft: rgba(96, 165, 250, 0.16);
+          --teal: #2dd4bf;
+          --teal-bright: #2dd4bf;
+          --teal-soft: rgba(45, 212, 191, 0.15);
+          --amber: #fbbf24;
+          --amber-bright: #fbbf24;
+          --amber-soft: rgba(251, 191, 36, 0.14);
+          --danger: #f87171;
+          --danger-soft: rgba(248, 113, 113, 0.14);
+          --canvas-bg: #0d1526;
+          --canvas-grid: rgba(241, 245, 249, 0.06);
+          --cell-front: rgba(226, 232, 240, 0.56);
+          --cell-back: rgba(226, 232, 240, 0.22);
+          --shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 6px 18px rgba(0, 0, 0, 0.25);
+        }
+      }
+
+      :root[data-theme="dark"] {
+        --bg: #0b1120;
+        --surface: #111827;
+        --surface-2: #182235;
+        --surface-3: #243249;
+        --border: #26354d;
+        --border-strong: #3b5070;
+        --text: #f1f5f9;
+        --text-muted: #94a3b8;
+        --text-soft: #64748b;
+        --accent: #60a5fa;
+        --accent-soft: rgba(96, 165, 250, 0.16);
+        --teal: #2dd4bf;
+        --teal-bright: #2dd4bf;
+        --teal-soft: rgba(45, 212, 191, 0.15);
+        --amber: #fbbf24;
+        --amber-bright: #fbbf24;
+        --amber-soft: rgba(251, 191, 36, 0.14);
+        --danger: #f87171;
+        --danger-soft: rgba(248, 113, 113, 0.14);
+        --canvas-bg: #0d1526;
+        --canvas-grid: rgba(241, 245, 249, 0.06);
+        --cell-front: rgba(226, 232, 240, 0.56);
+        --cell-back: rgba(226, 232, 240, 0.22);
+        --shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 6px 18px rgba(0, 0, 0, 0.25);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13.5px/1.45 var(--font-sans);
+        font-variant-numeric: tabular-nums;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .shell {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow);
+        padding: 14px;
+      }
+
+      /* Header */
+      .topbar {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .title-group h1 {
+        margin: 0;
+        font-size: 20px;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+        font-weight: 700;
+      }
+      .subtitle {
+        margin: 3px 0 0;
+        color: var(--text-muted);
+        font-size: 12.5px;
+      }
+      .kpi-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        margin-top: 10px;
+      }
+      .kpi {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 6px;
+        padding: 4px 9px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        font-size: 12px;
+      }
+      .kpi-label {
+        color: var(--text-muted);
+      }
+      .kpi-val {
+        font-weight: 650;
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+      .kpi-val.good {
+        color: var(--teal);
+      }
+      .kpi-val.warn {
+        color: var(--amber);
+      }
+
+      .warnings-box {
+        margin-top: 10px;
+        padding: 8px 11px;
+        border-radius: 8px;
+        border: 1px solid rgba(180, 83, 9, 0.35);
+        background: var(--amber-soft);
+        color: var(--text);
+        font-size: 12px;
+      }
+      .warnings-box summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: var(--amber);
+      }
+      .warnings-box ul {
+        margin: 6px 0 0 18px;
+        padding: 0;
+      }
+      .warnings-box li {
+        margin: 2px 0;
+      }
+
+      /* Buttons & inputs */
+      button,
+      select,
+      input[type="search"],
+      input[type="text"] {
+        font: inherit;
+        color: inherit;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        padding: 5px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 550;
+        cursor: pointer;
+        transition:
+          border-color 0.12s,
+          background-color 0.12s,
+          color 0.12s;
+        white-space: nowrap;
+      }
+      .btn:hover {
+        border-color: var(--accent);
+        background: var(--surface-2);
+      }
+      .btn:focus-visible,
+      select:focus-visible,
+      input:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .btn[aria-pressed="true"],
+      .btn.active {
+        background: var(--accent-soft);
+        border-color: var(--accent);
+        color: var(--accent);
+        font-weight: 650;
+      }
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .seg {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        overflow: hidden;
+        background: var(--surface-2);
+      }
+      .seg button {
+        border: 0;
+        border-right: 1px solid var(--border);
+        border-radius: 0;
+        background: transparent;
+        padding: 4px 8px;
+        font-size: 11.5px;
+        font-weight: 550;
+        cursor: pointer;
+        color: var(--text-muted);
+      }
+      .seg button:last-child {
+        border-right: 0;
+      }
+      .seg button:hover {
+        color: var(--text);
+        background: var(--surface);
+      }
+      .seg button[aria-pressed="true"],
+      .seg button[aria-selected="true"] {
+        background: var(--surface);
+        color: var(--accent);
+        font-weight: 650;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        border: 1px solid transparent;
+      }
+      .badge-hull {
+        background: var(--teal-soft);
+        color: var(--teal);
+        border-color: rgba(20, 184, 166, 0.35);
+      }
+      .badge-above {
+        background: var(--amber-soft);
+        color: var(--amber);
+        border-color: rgba(245, 158, 11, 0.35);
+      }
+      .badge-neutral {
+        background: var(--surface-2);
+        color: var(--text-muted);
+        border-color: var(--border);
+      }
+      .badge-accent {
+        background: var(--accent-soft);
+        color: var(--accent);
+        border-color: rgba(37, 99, 235, 0.3);
+      }
+
+      /* Section headers */
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+      .card-head h2 {
+        margin: 0;
+        font-size: 15.5px;
+        font-weight: 700;
+        letter-spacing: -0.015em;
+      }
+      .cand-banner {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .cand-formula {
+        font-size: 19px;
+        font-weight: 750;
+        letter-spacing: -0.02em;
+      }
+      .cand-id {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        color: var(--text-muted);
+      }
+      .cand-nav {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      /* 3D Viewer + Inspector Grid (tuned for 728px and up!) */
+      .viewer-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.38fr) minmax(256px, 1fr);
+        gap: 12px;
+        align-items: stretch;
+      }
+      .viewer-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+      }
+      .viewer-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .canvas-frame {
+        position: relative;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        background: var(--canvas-bg);
+        overflow: hidden;
+        height: 360px;
+        touch-action: none;
+        user-select: none;
+      }
+      canvas#cell3d {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: grab;
+      }
+      canvas#cell3d:active {
+        cursor: grabbing;
+      }
+      .canvas-overlay-tl {
+        position: absolute;
+        top: 8px;
+        left: 9px;
+        pointer-events: none;
+        font-size: 11px;
+        color: var(--text-muted);
+        background: color-mix(in srgb, var(--surface) 84%, transparent);
+        padding: 2px 7px;
+        border-radius: 5px;
+        border: 1px solid var(--border);
+      }
+      .canvas-overlay-br {
+        position: absolute;
+        bottom: 8px;
+        right: 8px;
+        display: flex;
+        gap: 4px;
+      }
+      .canvas-overlay-br .btn {
+        padding: 3px 8px;
+        min-width: 28px;
+        background: color-mix(in srgb, var(--surface) 90%, transparent);
+      }
+      .viewer-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 12px;
+      }
+      .el-legend {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+      .el-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .el-chip:hover {
+        border-color: var(--accent);
+      }
+      .el-chip[aria-pressed="true"] {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .el-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        border: 1px solid rgba(0, 0, 0, 0.25);
+        flex-shrink: 0;
+      }
+      .cutoff-control {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--text-muted);
+        font-size: 11.5px;
+      }
+      .cutoff-control input[type="range"] {
+        width: 82px;
+        accent-color: var(--accent);
+      }
+      .cutoff-val {
+        font-family: var(--font-mono);
+        font-weight: 650;
+        color: var(--text);
+        min-width: 36px;
+      }
+
+      /* Inspector Pane */
+      .inspector-pane {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        background: var(--surface-2);
+        overflow: hidden;
+        min-width: 0;
+      }
+      .inspector-tabs {
+        display: flex;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .inspector-tabs button {
+        flex: 1;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        background: transparent;
+        padding: 8px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-muted);
+        cursor: pointer;
+      }
+      .inspector-tabs button[aria-selected="true"] {
+        color: var(--accent);
+        border-bottom-color: var(--accent);
+        background: var(--surface-2);
+      }
+      .inspector-body {
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        max-height: 410px;
+        overflow-y: auto;
+      }
+      .site-select {
+        width: 100%;
+        padding: 5px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .stat-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+      .stat-grid.three {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .stat-box {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 6px 8px;
+      }
+      .stat-box .k {
+        font-size: 10.5px;
+        color: var(--text-muted);
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+      }
+      .stat-box .v {
+        font-size: 13px;
+        font-weight: 650;
+        font-family: var(--font-mono);
+        margin-top: 1px;
+        word-break: break-word;
+      }
+      .coord-line {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 6px 8px;
+        font-size: 11.5px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .coord-line div {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .coord-line span:first-child {
+        color: var(--text-muted);
+      }
+      .coord-line code {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+      }
+
+      .mini-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        overflow: hidden;
+      }
+      .mini-table th,
+      .mini-table td {
+        padding: 4px 6px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+      .mini-table th {
+        font-size: 10.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--text-muted);
+        background: var(--surface-2);
+        font-weight: 650;
+      }
+      .mini-table tr:last-child td {
+        border-bottom: 0;
+      }
+      .mini-table tr.nbr-row {
+        cursor: pointer;
+      }
+      .mini-table tr.nbr-row:hover td {
+        background: var(--accent-soft);
+      }
+      .mini-table tr.next-shell td {
+        color: var(--text-muted);
+      }
+      .mini-table td.num,
+      .mini-table th.num {
+        text-align: right;
+        font-family: var(--font-mono);
+      }
+      .bond-pill {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--teal);
+        margin-right: 4px;
+      }
+      .bond-pill.shell {
+        background: transparent;
+        border: 1.5px solid var(--text-soft);
+      }
+      .section-sub {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--text-muted);
+        margin: 2px 0 0;
+      }
+
+      /* Plot section */
+      .plot-grid-ternary {
+        display: grid;
+        grid-template-columns: minmax(0, 1.35fr) minmax(240px, 1fr);
+        gap: 14px;
+        align-items: center;
+      }
+      .plot-svg-wrap {
+        position: relative;
+        width: 100%;
+      }
+      .plot-svg-wrap svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        overflow: visible;
+      }
+      .plot-point {
+        cursor: pointer;
+      }
+      .plot-point:focus {
+        outline: none;
+      }
+      .plot-point:hover .dot-main,
+      .plot-point:focus .dot-main {
+        stroke: var(--text);
+        stroke-width: 2;
+      }
+      .plot-legend {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        flex-wrap: wrap;
+        margin-top: 6px;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+      .plot-legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .lg-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        display: inline-block;
+      }
+      .lg-line {
+        width: 16px;
+        height: 2px;
+        display: inline-block;
+      }
+      .plot-aside {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        padding: 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .plot-aside h3 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 700;
+      }
+      .frac-bar {
+        display: flex;
+        gap: 2px;
+        height: 6px;
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      .poly-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-height: 155px;
+        overflow-y: auto;
+      }
+      .poly-btn {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 5px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 12px;
+        cursor: pointer;
+        text-align: left;
+      }
+      .poly-btn:hover {
+        border-color: var(--accent);
+      }
+      .poly-btn.active {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        font-weight: 650;
+      }
+      .tooltip {
+        position: absolute;
+        pointer-events: none;
+        z-index: 20;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border-strong);
+        border-radius: 7px;
+        padding: 5px 8px;
+        font-size: 11.5px;
+        box-shadow: var(--shadow);
+        white-space: nowrap;
+        opacity: 0;
+        transition: opacity 0.1s;
+      }
+      .tooltip.show {
+        opacity: 1;
+      }
+
+      /* Campaign coverage */
+      .coverage-grid {
+        display: grid;
+        grid-template-columns: minmax(10em, 32%) 1fr auto auto;
+        align-items: center;
+        gap: 7px 14px;
+        font-size: 12px;
+        margin-top: 10px;
+      }
+      .coverage-grid .count {
+        text-align: right;
+      }
+      .coverage-grid .muted,
+      .family-members {
+        color: var(--text-muted);
+      }
+      .coverage-bar {
+        display: flex;
+        height: 10px;
+        background: var(--surface-2);
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      .exclusive {
+        background: var(--teal);
+      }
+      .shared {
+        background: var(--accent);
+      }
+      .coverage-grid .bar-legend {
+        gap: 5px 12px;
+      }
+      .coverage-grid .bar-legend i {
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+      }
+      .family-members {
+        display: flex;
+        gap: 4px 14px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .family-members strong {
+        color: var(--text);
+      }
+      .family-members b {
+        color: var(--accent);
+      }
+      .generator-label {
+        overflow-wrap: anywhere;
+      }
+      .coverage-link {
+        align-self: center;
+        color: var(--accent);
+        font-size: 12px;
+      }
+      #filter-generator {
+        max-width: 100%;
+      }
+      @media (max-width: 540px) {
+        .coverage-grid {
+          grid-template-columns: minmax(0, 1fr) auto auto;
+          grid-auto-flow: dense;
+          gap: 5px 12px;
+        }
+        .coverage-grid .bar-legend {
+          grid-area: 1 / 1;
+        }
+        .coverage-grid .generator-heading {
+          display: none;
+        }
+        .coverage-bar {
+          grid-column: 1 / -1;
+          grid-row: auto;
+          height: 6px;
+          margin-bottom: 6px;
+        }
+      }
+
+      /* Candidate Table & Filters */
+      .filter-bar {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+      .filter-input {
+        flex: 1 1 170px;
+        min-width: 140px;
+        padding: 5px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 12.5px;
+      }
+      .filter-select {
+        padding: 5px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 12px;
+      }
+      .filter-count {
+        margin-left: auto;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      .table-wrap {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow-x: auto;
+        max-height: 400px;
+        overflow-y: auto;
+      }
+      table.cand-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+      }
+      table.cand-table thead th {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--surface-2);
+        border-bottom: 1px solid var(--border);
+        padding: 7px 8px;
+        text-align: left;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--text-muted);
+        white-space: nowrap;
+        cursor: pointer;
+        user-select: none;
+      }
+      table.cand-table thead th:hover {
+        color: var(--text);
+      }
+      table.cand-table thead th.num,
+      table.cand-table tbody td.num {
+        text-align: right;
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+      table.cand-table tbody tr {
+        cursor: pointer;
+        border-bottom: 1px solid var(--border);
+        transition: background-color 0.08s;
+      }
+      table.cand-table tbody tr:last-child {
+        border-bottom: 0;
+      }
+      table.cand-table tbody tr:hover {
+        background: var(--surface-2);
+      }
+      table.cand-table tbody tr.selected {
+        background: var(--accent-soft);
+      }
+      table.cand-table tbody tr.selected td:first-child {
+        box-shadow: inset 3px 0 0 var(--accent);
+      }
+      table.cand-table tbody td {
+        padding: 6px 8px;
+        white-space: nowrap;
+      }
+      .sort-ind {
+        display: inline-block;
+        margin-left: 3px;
+        font-size: 9px;
+        opacity: 0.75;
+      }
+      .hull-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        margin-right: 5px;
+        vertical-align: middle;
+      }
+      .hull-dot.on {
+        background: var(--teal-bright);
+      }
+      .hull-dot.near {
+        background: var(--amber-bright);
+      }
+      .hull-dot.high {
+        background: var(--text-soft);
+      }
+
+      /* Attempts & Provenance */
+      .diag-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 12px;
+      }
+      .diag-block {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px;
+      }
+      .diag-block h3 {
+        margin: 0 0 6px;
+        font-size: 12.5px;
+        font-weight: 700;
+      }
+      .bar-stack {
+        display: flex;
+        height: 10px;
+        gap: 2px;
+        border-radius: 4px;
+        overflow: hidden;
+        margin: 6px 0 8px;
+        background: var(--surface-3);
+      }
+      .bar-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        font-size: 11.5px;
+        color: var(--text-muted);
+      }
+      .bar-legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .kv-list {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 4px 12px;
+        font-size: 12px;
+      }
+      .kv-list dt {
+        color: var(--text-muted);
+      }
+      .kv-list dd {
+        margin: 0;
+        font-family: var(--font-mono);
+        text-align: right;
+        word-break: break-all;
+      }
+
+      .empty-state {
+        padding: 28px 16px;
+        text-align: center;
+        color: var(--text-muted);
+      }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      /* Responsive tuning — ensures crisp readability at 728px and mobile */
+      @media (max-width: 780px) {
+        .shell {
+          padding: 10px;
+          gap: 10px;
+        }
+        .card {
+          padding: 12px;
+        }
+        .canvas-frame {
+          height: 325px;
+        }
+        .inspector-body {
+          max-height: 375px;
+        }
+        .cand-formula {
+          font-size: 17px;
+        }
+      }
+      @media (max-width: 650px) {
+        .viewer-grid,
+        .plot-grid-ternary {
+          grid-template-columns: 1fr;
+        }
+        .canvas-frame {
+          height: 300px;
+        }
+        .inspector-body {
+          max-height: none;
+        }
+      }
+      #check {
+        padding: 12px;
+        border-left: 3px solid var(--teal);
+        background: var(--teal-soft);
+        border-radius: 6px;
+        line-height: 1.6;
+        font-size: 13px;
+        margin-bottom: 12px;
+        overflow-wrap: anywhere;
+      }
+      #check table {
+        width: 100%;
+        margin-bottom: 6px;
+        table-layout: fixed;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+      }
+      #check th,
+      #check td {
+        text-align: right;
+        font-size: 13px;
+        padding: 2px 0 2px 6px;
+        overflow-wrap: anywhere;
+        white-space: normal;
+        vertical-align: baseline;
+      }
+      #check th {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--text-muted);
+      }
+      #check :is(th, td):first-child {
+        text-align: left;
+        width: 30%;
+        padding-left: 0;
+      }
+      #check :is(th, td):nth-child(2) {
+        width: 17%;
+      }
+      #check button {
+        color: inherit;
+        background: none;
+        border: none;
+        font: inherit;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        cursor: pointer;
+        padding: 0;
+      }
+      #check .caution {
+        color: var(--amber-bright);
+        margin: 4px 0;
+      }
+      #check summary {
+        cursor: pointer;
+        color: var(--text-muted);
+      }
+      .hull-picker {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        padding: 10px;
+        margin-top: 12px;
+        border-radius: 8px;
+        background: var(--accent-soft);
+      }
+      .badge,
+      .kpi {
+        overflow-wrap: anywhere;
+      }
+      .hull-picker label {
+        font-weight: 650;
+      }
+      .hull-picker select {
+        max-width: 100%;
+        font-weight: 600;
+      }
+      .hull-picker .subtitle {
+        flex: 1 1 260px;
+        margin: 0;
+      }
+      .hull-context {
+        margin: 0 0 10px;
+        color: var(--text-muted);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell" id="app">
+      <header class="card" id="header-card"></header>
+      <section
+        class="card"
+        id="viewer-card"
+        aria-label="Interactive 3D unit cell viewer and site inspector"
+      ></section>
+      <section class="card" id="plot-card" aria-label="Energy and composition overview"></section>
+      <section class="card" id="coverage-card" aria-label="Generator coverage" hidden></section>
+      <section class="card" id="table-card" aria-label="Candidate structures table"></section>
+      <section
+        class="card"
+        id="diag-card"
+        aria-label="Search attempts and run metadata"
+        hidden
+      ></section>
+    </div>
+
+    <script id="reshiki-data" type="application/json">
+      __RESHIKI_DATA__
+    </script>
+    <script>
+      (function () {
+        "use strict";
+
+        const DATA = JSON.parse(document.getElementById("reshiki-data").textContent);
+        const CANDIDATES = DATA.candidates || [];
+        const byId = new Map(CANDIDATES.map((c) => [c.id, c]));
+        const ELEMENTS = DATA.elements || [];
+        const EL_META = DATA.element_meta || {};
+        const CAPS = DATA.capabilities || {};
+        const RUN = DATA.run || {};
+        const CAMPAIGN = RUN.experiment === "campaign_single_points";
+        const GENERATORS = CAMPAIGN ? RUN.sources : [];
+
+        // --- Safe escaping & formatting helpers ---
+        const SUB_DIGITS = [
+          "\u2080",
+          "\u2081",
+          "\u2082",
+          "\u2083",
+          "\u2084",
+          "\u2085",
+          "\u2086",
+          "\u2087",
+          "\u2088",
+          "\u2089",
+        ];
+
+        function esc(val) {
+          return String(val == null ? "" : val)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+        }
+
+        function fmtFormulaText(formula) {
+          return String(formula || "").replace(/[0-9]/g, function (d) {
+            return SUB_DIGITS[Number(d)] || d;
+          });
+        }
+
+        function fmtFormulaHtml(formula) {
+          return esc(fmtFormulaText(formula));
+        }
+
+        function fmtNum(val, digits) {
+          if (val === null || val === undefined || !Number.isFinite(val)) return "\u2014";
+          const s = val.toFixed(digits);
+          return s.startsWith("-") ? "\u2212" + s.slice(1) : s;
+        }
+
+        function fmtDuration(sec) {
+          if (sec === null || sec === undefined || !Number.isFinite(sec)) return "\u2014";
+          if (sec < 60) return sec.toFixed(1) + " s";
+          const m = Math.floor(sec / 60);
+          const s = sec - m * 60;
+          return m + "m " + s.toFixed(0) + "s";
+        }
+
+        function elColor(sym) {
+          return (EL_META[sym] && EL_META[sym].color) || "#64748b";
+        }
+
+        function elRadius(sym) {
+          return (EL_META[sym] && EL_META[sym].r) || 1.3;
+        }
+
+        function elZ(sym) {
+          return (EL_META[sym] && EL_META[sym].z) || 0;
+        }
+
+        // Keep all original scores intact. Display gaps are always meV/atom.
+        const primary = DATA.comparison?.primary || RUN.model || "Primary model";
+        const secondary = DATA.comparison?.secondary || "Secondary model";
+        const hulls = [];
+        if (CANDIDATES.some((c) => Number.isFinite(c.checked_gap)))
+          hulls.push({ key: "primary", label: "Combined · " + primary, model: primary });
+        if (DATA.comparison?.cross_hull)
+          hulls.push({ key: "secondary", label: "Combined · " + secondary, model: secondary });
+        if (CAPS.has_hull)
+          hulls.push({ key: "sampled", label: "Sampled · " + primary, model: primary });
+        let activeHull, compositions;
+        const onHull = (c) => Number.isFinite(c.gap) && c.gap <= DATA.hull_tolerance_mev_per_atom;
+        function fmtGap(value) {
+          if (value > DATA.hull_tolerance_mev_per_atom && value < 0.005)
+            return value.toExponential(2);
+          return fmtNum(value, 2);
+        }
+        function compareGap(a, b) {
+          return (
+            (a.gap ?? Infinity) - (b.gap ?? Infinity) ||
+            (activeHull ? a.formula.localeCompare(b.formula) : 0) ||
+            (a.active_energy ?? Infinity) - (b.active_energy ?? Infinity) ||
+            a.idx - b.idx
+          );
+        }
+        function hullName() {
+          return activeHull.key === "sampled"
+            ? "sampled hull"
+            : "combined hull · " + activeHull.model;
+        }
+        function hullText(c) {
+          if (c.gap == null) return "Unavailable · " + hullName();
+          return onHull(c)
+            ? "On " + hullName()
+            : "+" + fmtGap(c.gap) + " meV/atom above " + hullName();
+        }
+        function hullColor(c) {
+          return c.gap == null
+            ? "var(--text-soft)"
+            : onHull(c)
+              ? "var(--teal-bright)"
+              : "var(--amber-bright)";
+        }
+        function lowUnmatched(c) {
+          return (
+            c.gap != null &&
+            !c.comparison.mp_matches.length &&
+            c.gap <= DATA.comparison.threshold_mev_per_atom
+          );
+        }
+        function applyHull(hull) {
+          activeHull = hull;
+          const winners = new Map();
+          const cross = hull?.key === "secondary";
+          for (const c of CANDIDATES) {
+            const gap = cross
+              ? c.cross_hull_gap
+              : hull?.key === "primary"
+                ? c.checked_gap
+                : c.above_hull_ev_per_atom == null
+                  ? null
+                  : 1000 * c.above_hull_ev_per_atom;
+            c.gap = Number.isFinite(gap) ? gap : null;
+            c.active_energy = cross
+              ? (c.comparison?.cross_check?.energy_ev_per_atom ?? null)
+              : c.energy_ev_per_atom;
+            c.active_fixed = cross
+              ? (c.comparison?.cross_check?.vs_fixed_hull_mev_per_atom ?? null)
+              : c.fixed_gap;
+            const prev = winners.get(c.formula);
+            if (!prev || compareGap(c, prev) < 0) winners.set(c.formula, c);
+          }
+          compositions = DATA.compositions.map((comp) => {
+            const best = winners.get(comp.formula);
+            return { ...comp, best_idx: best.idx, gap: best.gap };
+          });
+        }
+        applyHull(hulls[0]);
+
+        // --- Application state ---
+        const state = {
+          selectedIdx: DATA.selection ?? (CANDIDATES.length ? 0 : -1),
+          selectedSite: 0,
+          inspectorTab: "site", // "site" | "cell"
+          plotTab: "primary", // "primary" | "secondary"
+          periodicMode: "boundary", // "unit" | "boundary" | "super2"
+          labelMode: "el", // "off" | "el" | "idx"
+          bondScale: typeof DATA.default_bond_scale === "number" ? DATA.default_bond_scale : 1.195,
+          highlightElement: null,
+          autoSpin: false,
+          // Table filter & sort
+          search: "",
+          formulaFilter: "ALL",
+          generatorFilter: "ALL",
+          referenceFilter: "ALL",
+          representatives: false,
+          stabilityFilter: "ALL",
+          reqElements: new Set(),
+          sortCol: activeHull
+            ? "gap"
+            : CAPS.has_energy && !CAPS.multi_composition
+              ? "active_energy"
+              : "idx",
+          sortDir: "asc",
+          // 3D camera
+          rot: null,
+          zoom: 1.0,
+          panX: 0,
+          panY: 0,
+          hitTargets: [],
+        };
+
+        // --- 3D vector & matrix helpers ---
+        function vAdd(a, b) {
+          return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        }
+        function vSub(a, b) {
+          return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        }
+        function vScale(a, s) {
+          return [a[0] * s, a[1] * s, a[2] * s];
+        }
+        function vDot(a, b) {
+          return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        }
+        function vCross(a, b) {
+          return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        }
+        function vNorm(a) {
+          return Math.hypot(a[0], a[1], a[2]);
+        }
+        function vUnit(a) {
+          const n = vNorm(a);
+          return n > 1e-12 ? [a[0] / n, a[1] / n, a[2] / n] : [0, 0, 1];
+        }
+
+        function matMul(A, B) {
+          const out = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+          for (let r = 0; r < 3; r++) {
+            for (let c = 0; c < 3; c++) {
+              out[r * 3 + c] = A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c];
+            }
+          }
+          return out;
+        }
+
+        function matVec(M, v) {
+          return [
+            M[0] * v[0] + M[1] * v[1] + M[2] * v[2],
+            M[3] * v[0] + M[4] * v[1] + M[5] * v[2],
+            M[6] * v[0] + M[7] * v[1] + M[8] * v[2],
+          ];
+        }
+
+        function rotAxisAngle(axis, rad) {
+          const u = vUnit(axis);
+          const c = Math.cos(rad),
+            s = Math.sin(rad),
+            t = 1 - c;
+          const x = u[0],
+            y = u[1],
+            z = u[2];
+          return [
+            t * x * x + c,
+            t * x * y - s * z,
+            t * x * z + s * y,
+            t * x * y + s * z,
+            t * y * y + c,
+            t * y * z - s * x,
+            t * x * z - s * y,
+            t * y * z + s * x,
+            t * z * z + c,
+          ];
+        }
+
+        function makeIsoRot() {
+          const rx = rotAxisAngle([1, 0, 0], 0.42);
+          const ry = rotAxisAngle([0, 1, 0], -0.56);
+          const rz = rotAxisAngle([0, 0, 1], 0.08);
+          return matMul(rz, matMul(rx, ry));
+        }
+
+        function makeAxisViewRot(cand, axisIndex) {
+          if (!cand) return makeIsoRot();
+          const cell = cand.cell_ang;
+          const viewDir = vUnit(cell[axisIndex]);
+          const other = cell[(axisIndex + 1) % 3];
+          let up = vSub(other, vScale(viewDir, vDot(other, viewDir)));
+          if (vNorm(up) < 1e-6) up = [0, 1, 0];
+          up = vUnit(up);
+          const right = vUnit(vCross(up, viewDir));
+          up = vUnit(vCross(viewDir, right));
+          return [
+            right[0],
+            right[1],
+            right[2],
+            up[0],
+            up[1],
+            up[2],
+            viewDir[0],
+            viewDir[1],
+            viewDir[2],
+          ];
+        }
+
+        state.rot = makeIsoRot();
+
+        // --- Color shading helpers ---
+        function hexToRgb(hex) {
+          const h = hex.replace("#", "");
+          const n = parseInt(
+            h.length === 3
+              ? h
+                  .split("")
+                  .map(function (c) {
+                    return c + c;
+                  })
+                  .join("")
+              : h,
+            16,
+          );
+          return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+        }
+
+        function mixRgb(rgb, target, t) {
+          return [
+            Math.round(rgb[0] + (target[0] - rgb[0]) * t),
+            Math.round(rgb[1] + (target[1] - rgb[1]) * t),
+            Math.round(rgb[2] + (target[2] - rgb[2]) * t),
+          ];
+        }
+
+        function rgbaStr(rgb, a) {
+          return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + a + ")";
+        }
+
+        function contrastText(hex) {
+          const rgb = hexToRgb(hex);
+          const lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+          return lum > 0.62 ? "#0f172a" : "#ffffff";
+        }
+
+        // --- Bonding & Coordination Analysis (dynamic with state.bondScale) ---
+        function isBonded(cand, i, nbr) {
+          const j = nbr[0];
+          const d = nbr[1];
+          const cutoff = state.bondScale * (elRadius(cand.species[i]) + elRadius(cand.species[j]));
+          return d <= cutoff;
+        }
+
+        function getSiteAnalysis(cand, siteIdx) {
+          const rawNbrs = (cand.neighbors && cand.neighbors[siteIdx]) || [];
+          const cell = cand.cell_ang;
+          const posI = cand.cart[siteIdx];
+          const bonded = [];
+          const allNbrs = rawNbrs.map(function (n) {
+            const j = n[0],
+              d = n[1],
+              da = n[2],
+              db = n[3],
+              dc = n[4];
+            const b = isBonded(cand, siteIdx, n);
+            const posJ = [
+              cand.cart[j][0] + da * cell[0][0] + db * cell[1][0] + dc * cell[2][0],
+              cand.cart[j][1] + da * cell[0][1] + db * cell[1][1] + dc * cell[2][1],
+              cand.cart[j][2] + da * cell[0][2] + db * cell[1][2] + dc * cell[2][2],
+            ];
+            const vec = vSub(posJ, posI);
+            const entry = {
+              j: j,
+              el: cand.species[j],
+              d: d,
+              shift: [da, db, dc],
+              bonded: b,
+              vec: vec,
+              posJ: posJ,
+            };
+            if (b) bonded.push(entry);
+            return entry;
+          });
+
+          const cn = bonded.length;
+          let minD = null,
+            maxD = null,
+            meanD = null;
+          if (cn > 0) {
+            minD = bonded[0].d;
+            maxD = bonded[cn - 1].d;
+            meanD =
+              bonded.reduce(function (acc, x) {
+                return acc + x.d;
+              }, 0) / cn;
+          }
+
+          // Geometry hint from bond angles
+          let geom = cn + "-coord";
+          if (cn === 0) geom = "isolated";
+          else if (cn === 1) geom = "terminal / dimer";
+          else if (cn === 2) {
+            const ang =
+              (Math.acos(
+                Math.max(-1, Math.min(1, vDot(vUnit(bonded[0].vec), vUnit(bonded[1].vec)))),
+              ) *
+                180) /
+              Math.PI;
+            geom = ang >= 160 ? "linear" : "bent (" + ang.toFixed(0) + "\u00b0)";
+          } else if (cn === 3) {
+            const u = bonded.map(function (x) {
+              return vUnit(x.vec);
+            });
+            const a01 = (Math.acos(Math.max(-1, Math.min(1, vDot(u[0], u[1])))) * 180) / Math.PI;
+            const a02 = (Math.acos(Math.max(-1, Math.min(1, vDot(u[0], u[2])))) * 180) / Math.PI;
+            const a12 = (Math.acos(Math.max(-1, Math.min(1, vDot(u[1], u[2])))) * 180) / Math.PI;
+            geom = a01 + a02 + a12 >= 348 ? "trigonal planar" : "trigonal pyramidal";
+          } else if (cn === 4) {
+            const u = bonded.map(function (x) {
+              return vUnit(x.vec);
+            });
+            const angs = [];
+            for (let p = 0; p < 4; p++) {
+              for (let q = p + 1; q < 4; q++) {
+                angs.push((Math.acos(Math.max(-1, Math.min(1, vDot(u[p], u[q])))) * 180) / Math.PI);
+              }
+            }
+            angs.sort(function (a, b) {
+              return a - b;
+            });
+            if (angs[0] >= 88 && angs[5] <= 132) geom = "tetrahedral";
+            else if (angs[4] >= 155 && angs[0] >= 75 && angs[3] <= 105) geom = "square planar";
+            else geom = "4-coord (distorted)";
+          } else if (cn === 6) {
+            const u = bonded.map(function (x) {
+              return vUnit(x.vec);
+            });
+            let linearPairs = 0;
+            for (let p = 0; p < 6; p++) {
+              for (let q = p + 1; q < 6; q++) {
+                const ang =
+                  (Math.acos(Math.max(-1, Math.min(1, vDot(u[p], u[q])))) * 180) / Math.PI;
+                if (ang >= 150) linearPairs++;
+              }
+            }
+            geom = linearPairs >= 3 ? "octahedral" : "6-coord";
+          }
+
+          return {
+            cn: cn,
+            geom: geom,
+            minD: minD,
+            maxD: maxD,
+            meanD: meanD,
+            bonded: bonded,
+            allNbrs: allNbrs,
+          };
+        }
+
+        function getPairAndElementStats(cand) {
+          const pairMap = new Map();
+          const elCns = new Map();
+          for (let i = 0; i < cand.n_atoms; i++) {
+            const spI = cand.species[i];
+            if (!elCns.has(spI)) elCns.set(spI, []);
+            const nbrs = (cand.neighbors && cand.neighbors[i]) || [];
+            let cn = 0;
+            for (let k = 0; k < nbrs.length; k++) {
+              const n = nbrs[k];
+              if (!isBonded(cand, i, n)) continue;
+              cn++;
+              const j = n[0],
+                d = n[1],
+                da = n[2],
+                db = n[3],
+                dc = n[4];
+              // Count each undirected periodic bond once
+              const canonical =
+                i < j || (i === j && (da > 0 || (da === 0 && (db > 0 || (db === 0 && dc > 0)))));
+              if (!canonical) continue;
+              const spJ = cand.species[j];
+              const key = spI <= spJ ? spI + "\u2013" + spJ : spJ + "\u2013" + spI;
+              if (!pairMap.has(key)) pairMap.set(key, []);
+              pairMap.get(key).push(d);
+            }
+            elCns.get(spI).push(cn);
+          }
+
+          const pairs = Array.from(pairMap.entries())
+            .map(function (entry) {
+              const vals = entry[1].slice().sort(function (a, b) {
+                return a - b;
+              });
+              const sum = vals.reduce(function (a, b) {
+                return a + b;
+              }, 0);
+              return {
+                pair: entry[0],
+                count: vals.length,
+                min: vals[0],
+                max: vals[vals.length - 1],
+                mean: sum / vals.length,
+              };
+            })
+            .sort(function (a, b) {
+              return a.min - b.min;
+            });
+
+          const elSummary = Array.from(elCns.entries()).map(function (entry) {
+            const arr = entry[1];
+            const avg =
+              arr.reduce(function (a, b) {
+                return a + b;
+              }, 0) / arr.length;
+            return {
+              el: entry[0],
+              avgCn: avg,
+              minCn: Math.min.apply(null, arr),
+              maxCn: Math.max.apply(null, arr),
+            };
+          });
+
+          return { pairs: pairs, elSummary: elSummary };
+        }
+
+        // --- Theme toggle ---
+        function getEffectiveTheme() {
+          const attr = document.documentElement.getAttribute("data-theme");
+          if (attr === "dark" || attr === "light") return attr;
+          return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+        }
+
+        function toggleTheme() {
+          const next = getEffectiveTheme() === "dark" ? "light" : "dark";
+          document.documentElement.setAttribute("data-theme", next);
+          renderHeader();
+          draw3D();
+        }
+
+        // --- Filtered & sorted candidate rows ---
+        function getFilteredCandidates() {
+          const q = state.search.trim().toLowerCase();
+          const list = CANDIDATES.filter(function (c) {
+            if (state.representatives && !c.representative) return false;
+            if (
+              state.generatorFilter !== "ALL" &&
+              !c.members.some((m) => m.source_index === Number(state.generatorFilter))
+            )
+              return false;
+            if (state.referenceFilter === "SHORT" && !lowUnmatched(c)) return false;
+            if (state.referenceFilter === "MATCH" && !c.match_ids) return false;
+            if (state.referenceFilter === "CLOSE" && !c.comparison.mp_matches.some((m) => m.close))
+              return false;
+            if (state.referenceFilter === "SECONDARY" && c.cross_rank !== 1) return false;
+            if (state.referenceFilter === "CROSS" && c.model_difference == null) return false;
+            if (
+              state.referenceFilter === "DISAGREE" &&
+              !(c.model_difference > DATA.comparison.threshold_mev_per_atom)
+            )
+              return false;
+            if (state.formulaFilter !== "ALL" && c.formula !== state.formulaFilter) return false;
+            if (state.stabilityFilter !== "ALL") {
+              if (c.gap == null) return false;
+              if (
+                state.stabilityFilter === "HULL"
+                  ? !onHull(c)
+                  : c.gap > Number(state.stabilityFilter) + 1e-6
+              )
+                return false;
+            }
+            if (state.reqElements.size > 0) {
+              for (const el of state.reqElements) {
+                if (!c.counts || !c.counts[el]) return false;
+              }
+            }
+            if (q) {
+              const hay = [
+                c.id,
+                "#" + c.id,
+                c.formula,
+                c.cell_formula,
+                c.label || "",
+                c.backend || "",
+                c.match_ids || "",
+                (c.attempt && c.attempt.operator) || "",
+                Object.values(c.extras || {}).join(" "),
+              ]
+                .join(" ")
+                .toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const col = state.sortCol;
+          const dir = state.sortDir === "asc" ? 1 : -1;
+
+          list.sort(function (a, b) {
+            if (col === "gap" && a.gap === b.gap) return compareGap(a, b);
+            let va, vb;
+            if (col === "id") {
+              const na = Number(a.id),
+                nb = Number(b.id);
+              if (Number.isFinite(na) && Number.isFinite(nb)) {
+                va = na;
+                vb = nb;
+              } else {
+                va = String(a.id);
+                vb = String(b.id);
+              }
+            } else if (col === "vol_per_atom") {
+              va = a.lattice.vol_per_atom;
+              vb = b.lattice.vol_per_atom;
+            } else if (col === "density") {
+              va = a.lattice.density;
+              vb = b.lattice.density;
+            } else if (col === "operator") {
+              va = (a.attempt && a.attempt.operator) || "";
+              vb = (b.attempt && b.attempt.operator) || "";
+            } else {
+              va = a[col];
+              vb = b[col];
+            }
+            if (va === null || va === undefined) va = dir > 0 ? Infinity : -Infinity;
+            if (vb === null || vb === undefined) vb = dir > 0 ? Infinity : -Infinity;
+            if (typeof va === "string" || typeof vb === "string") {
+              const cmp = String(va).localeCompare(String(vb));
+              return cmp !== 0 ? cmp * dir : a.idx - b.idx;
+            }
+            if (va < vb) return -1 * dir;
+            if (va > vb) return 1 * dir;
+            return a.idx - b.idx;
+          });
+
+          return list;
+        }
+
+        // --- Selection management ---
+        function selectCandidate(idx, opts) {
+          if (idx < 0 || idx >= CANDIDATES.length) return;
+          state.selectedIdx = idx;
+          state.selectedSite = 0;
+          state.highlightElement = null;
+          if (!opts || !opts.keepView) {
+            state.zoom = 1.0;
+            state.panX = 0;
+            state.panY = 0;
+          }
+          renderViewerHeader();
+          renderElementLegend();
+          renderInspector();
+          renderPlot();
+          updateTableSelection();
+          draw3D();
+        }
+
+        function stepCandidate(delta) {
+          const filtered = getFilteredCandidates();
+          if (!filtered.length) return;
+          const pos = filtered.findIndex(function (c) {
+            return c.idx === state.selectedIdx;
+          });
+          const nextPos = pos < 0 ? 0 : (pos + delta + filtered.length) % filtered.length;
+          selectCandidate(filtered[nextPos].idx, { keepView: true });
+        }
+
+        // --- Render 1: Header ---
+        function renderHeader() {
+          const el = document.getElementById("header-card");
+          const onHullCount = CANDIDATES.filter(onHull).length;
+          let bestE = null;
+          for (let i = 0; i < CANDIDATES.length; i++) {
+            const e = CANDIDATES[i].active_energy;
+            if (e !== null && (bestE === null || e < bestE)) bestE = e;
+          }
+          const modeDesc =
+            {
+              ternary_hull: "Ternary composition sweep",
+              ternary_energy: "Ternary composition sweep",
+              binary_hull: "Binary composition sweep",
+              binary_energy: "Binary composition sweep",
+              energy_landscape: CAMPAIGN
+                ? "Energy landscape"
+                : CAPS.multi_composition
+                  ? "Multi-composition relaxed"
+                  : "Fixed-composition search",
+              structure_only: "Unrelaxed geometry (no energy/hull)",
+            }[DATA.plot_mode] || "Crystal dataset";
+
+          const kpis = [
+            {
+              k: CAMPAIGN ? "Generators" : "Candidates",
+              v: String(CAMPAIGN ? GENERATORS.length : CANDIDATES.length),
+            },
+          ];
+          if (CAPS.multi_composition) {
+            kpis.push({ k: "Compositions", v: String((DATA.compositions || []).length) });
+          }
+          if (activeHull) {
+            kpis.push({ k: "On " + hullName(), v: String(onHullCount), cls: "good" });
+          }
+          if (DATA.family_count)
+            kpis.push({ k: "Structure families", v: String(DATA.family_count) });
+          if (DATA.comparison && activeHull)
+            kpis.push({
+              k: "Unmatched ≤ " + DATA.comparison.threshold_mev_per_atom + " meV/atom",
+              v: String(CANDIDATES.filter(lowUnmatched).length),
+            });
+          if (!CAPS.multi_composition && CAPS.has_energy && bestE !== null) {
+            kpis.push({
+              k: activeHull?.key === "secondary" ? "Lowest E · " + secondary : "Lowest E",
+              v: fmtNum(bestE, 4) + " eV/at",
+            });
+          } else if (!CAPS.has_energy) {
+            kpis.push({ k: "Energies", v: "Not present", cls: "warn" });
+          }
+          if (RUN.model) {
+            kpis.push({ k: CAMPAIGN ? "Common scoring model" : "Search model", v: RUN.model });
+          }
+          if (RUN.elapsed_seconds !== null && RUN.elapsed_seconds !== undefined) {
+            kpis.push({
+              k: DATA.family_count ? "Sum of run times" : "Run time",
+              v: fmtDuration(RUN.elapsed_seconds),
+            });
+          }
+          if (DATA.attempts_summary) {
+            kpis.push({ k: "Attempts", v: String(DATA.attempts_summary.total_attempts) });
+          } else if (RUN.attempts !== null && RUN.attempts !== undefined) {
+            kpis.push({ k: "Attempts", v: String(RUN.attempts) });
+          }
+
+          const themeLabel = getEffectiveTheme() === "dark" ? "Light theme" : "Dark theme";
+          const warnings = RUN.warnings || [];
+          const warningsHtml = warnings.length
+            ? '<details class="warnings-box"><summary>' +
+              esc(warnings.length) +
+              " search warning" +
+              (warnings.length === 1 ? "" : "s") +
+              "</summary><ul>" +
+              warnings
+                .map(function (w) {
+                  return "<li>" + esc(w) + "</li>";
+                })
+                .join("") +
+              "</ul></details>"
+            : "";
+
+          el.innerHTML =
+            '<div class="topbar">' +
+            '<div class="title-group">' +
+            "<h1>" +
+            fmtFormulaHtml(DATA.title || "Crystal Explorer") +
+            "</h1>" +
+            '<p class="subtitle">' +
+            esc(modeDesc) +
+            (CAMPAIGN ? " · Fixed geometries · No further relaxation during scoring" : "") +
+            (ELEMENTS.length ? " \u00b7 Elements: " + esc(ELEMENTS.join(", ")) : "") +
+            (RUN.source_file ? " \u00b7 " + esc(RUN.source_file) : "") +
+            "</p>" +
+            "</div>" +
+            '<button type="button" class="btn" id="theme-toggle" aria-label="Toggle color theme">' +
+            esc(themeLabel) +
+            "</button>" +
+            "</div>" +
+            '<div class="kpi-strip">' +
+            kpis
+              .map(function (item) {
+                return (
+                  '<div class="kpi"><span class="kpi-label">' +
+                  esc(item.k) +
+                  '</span><span class="kpi-val' +
+                  (item.cls ? " " + item.cls : "") +
+                  '">' +
+                  esc(item.v) +
+                  "</span></div>"
+                );
+              })
+              .join("") +
+            (CAMPAIGN
+              ? '<a class="coverage-link" href="#coverage-card">Compare generators ↓</a>'
+              : "") +
+            "</div>" +
+            (DATA.comparison && activeHull
+              ? '<div class="hull-picker"><label for="hull-select">Stability hull</label>' +
+                '<select id="hull-select" class="filter-select" aria-describedby="hull-description">' +
+                hulls
+                  .map(
+                    (h) =>
+                      '<option value="' +
+                      h.key +
+                      '"' +
+                      (h === activeHull ? " selected" : "") +
+                      ">" +
+                      esc(h.label) +
+                      "</option>",
+                  )
+                  .join("") +
+                '</select><p id="hull-description" class="subtitle">' +
+                (activeHull.key === "sampled"
+                  ? "Search candidates only. Adding reference phases can change the ranking."
+                  : "Search candidates and " +
+                    esc(DATA.comparison.reference_count) +
+                    " fixed MP phases, all scored by this model.") +
+                " Gaps are in meV/atom. Zero is on the selected hull.</p></div>"
+              : "") +
+            warningsHtml;
+
+          const picker = document.getElementById("hull-select");
+          if (picker)
+            picker.onchange = () => {
+              applyHull(hulls[picker.selectedIndex]);
+              state.sortCol = "gap";
+              state.sortDir = "asc";
+              renderHeader();
+              document.getElementById("hull-select").focus({ preventScroll: true });
+              renderViewerHeader();
+              renderInspector();
+              renderPlot();
+              renderTableBody();
+            };
+
+          document.getElementById("theme-toggle").addEventListener("click", toggleTheme);
+        }
+
+        // --- Render 2: 3D Viewer & Inspector Shell ---
+        function initViewerCard() {
+          const card = document.getElementById("viewer-card");
+          if (!CANDIDATES.length) {
+            card.innerHTML = '<div class="empty-state">No candidate structures in this file.</div>';
+            return;
+          }
+          card.innerHTML =
+            '<div class="card-head" id="viewer-head"></div>' +
+            (CAMPAIGN ? '<div class="family-members" id="family-members"></div>' : "") +
+            '<div id="check" hidden></div>' +
+            '<div class="viewer-grid">' +
+            '<div class="viewer-pane">' +
+            '<div class="viewer-toolbar">' +
+            '<div class="seg" role="group" aria-label="Camera orientation presets">' +
+            '<button type="button" data-view="iso" title="Isometric view">Iso</button>' +
+            '<button type="button" data-view="a" title="Look down lattice vector a">a</button>' +
+            '<button type="button" data-view="b" title="Look down lattice vector b">b</button>' +
+            '<button type="button" data-view="c" title="Look down lattice vector c">c</button>' +
+            '<button type="button" data-view="reset" title="Reset camera">Reset</button>' +
+            "</div>" +
+            '<div class="seg" role="group" aria-label="Periodic display mode">' +
+            '<button type="button" data-pmode="unit" aria-pressed="false" title="Unit cell with across-boundary bond stubs">1\u00d71\u00d71</button>' +
+            '<button type="button" data-pmode="boundary" aria-pressed="true" title="Unit cell plus periodic boundary atoms">Boundary</button>' +
+            '<button type="button" data-pmode="super2" aria-pressed="false" title="2\u00d72\u00d72 supercell">2\u00d72\u00d72</button>' +
+            "</div>" +
+            '<div style="display:inline-flex;gap:5px;align-items:center">' +
+            '<button type="button" class="btn" id="btn-labels" title="Cycle atom labels">Labels: El</button>' +
+            '<button type="button" class="btn" id="btn-spin" aria-pressed="false" title="Toggle gentle rotation">Spin</button>' +
+            "</div>" +
+            "</div>" +
+            '<div class="canvas-frame">' +
+            '<canvas id="cell3d" tabindex="0" aria-label="Interactive 3D periodic crystal unit cell. Drag to rotate, scroll to zoom, click an atom to inspect its periodic coordination."></canvas>' +
+            '<div class="canvas-overlay-tl" id="canvas-hint">Drag rotate \u00b7 Shift-drag pan \u00b7 Click site</div>' +
+            '<div class="canvas-overlay-br">' +
+            '<button type="button" class="btn" id="btn-zoom-out" aria-label="Zoom out">\u2212</button>' +
+            '<button type="button" class="btn" id="btn-zoom-in" aria-label="Zoom in">+</button>' +
+            "</div>" +
+            "</div>" +
+            '<div class="viewer-footer">' +
+            '<div class="el-legend" id="el-legend" role="group" aria-label="Highlight element"></div>' +
+            '<label class="cutoff-control" title="Multiplier applied to sum of covalent radii for periodic bonds">' +
+            "<span>Bond cutoff</span>" +
+            '<input type="range" id="bond-slider" min="0.90" max="1.36" step="0.02" value="' +
+            esc(state.bondScale.toFixed(2)) +
+            '">' +
+            '<span class="cutoff-val" id="bond-val">' +
+            esc(state.bondScale.toFixed(2)) +
+            "\u00d7</span>" +
+            "</label>" +
+            "</div>" +
+            "</div>" +
+            '<aside class="inspector-pane" aria-label="Site and cell inspector">' +
+            '<div class="inspector-tabs" role="tablist">' +
+            '<button type="button" role="tab" id="tab-site" aria-selected="true">Site &amp; Neighbors</button>' +
+            '<button type="button" role="tab" id="tab-cell" aria-selected="false">Cell &amp; Bonds</button>' +
+            "</div>" +
+            '<div class="inspector-body" id="inspector-body"></div>' +
+            "</aside>" +
+            "</div>";
+
+          // Wire toolbar events
+          card.querySelectorAll("[data-view]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              const v = btn.dataset.view;
+              const cand = CANDIDATES[state.selectedIdx];
+              if (v === "iso" || v === "reset") {
+                state.rot = makeIsoRot();
+                state.zoom = 1.0;
+                state.panX = 0;
+                state.panY = 0;
+              } else if (v === "a") {
+                state.rot = makeAxisViewRot(cand, 0);
+              } else if (v === "b") {
+                state.rot = makeAxisViewRot(cand, 1);
+              } else if (v === "c") {
+                state.rot = makeAxisViewRot(cand, 2);
+              }
+              draw3D();
+            });
+          });
+
+          card.querySelectorAll("[data-pmode]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              state.periodicMode = btn.dataset.pmode;
+              card.querySelectorAll("[data-pmode]").forEach(function (b) {
+                b.setAttribute("aria-pressed", String(b.dataset.pmode === state.periodicMode));
+              });
+              draw3D();
+            });
+          });
+
+          const labelBtn = document.getElementById("btn-labels");
+          labelBtn.addEventListener("click", function () {
+            const order = ["el", "idx", "off"];
+            state.labelMode = order[(order.indexOf(state.labelMode) + 1) % order.length];
+            labelBtn.textContent = "Labels: " + { el: "El", idx: "#", off: "Off" }[state.labelMode];
+            draw3D();
+          });
+
+          const spinBtn = document.getElementById("btn-spin");
+          spinBtn.addEventListener("click", function () {
+            state.autoSpin = !state.autoSpin;
+            spinBtn.setAttribute("aria-pressed", String(state.autoSpin));
+            if (state.autoSpin) startSpinLoop();
+          });
+
+          document.getElementById("btn-zoom-in").addEventListener("click", function () {
+            state.zoom = Math.min(3.5, state.zoom * 1.18);
+            draw3D();
+          });
+          document.getElementById("btn-zoom-out").addEventListener("click", function () {
+            state.zoom = Math.max(0.45, state.zoom / 1.18);
+            draw3D();
+          });
+
+          const slider = document.getElementById("bond-slider");
+          slider.addEventListener("input", function () {
+            state.bondScale = parseFloat(slider.value);
+            document.getElementById("bond-val").textContent = state.bondScale.toFixed(2) + "\u00d7";
+            renderInspector();
+            draw3D();
+          });
+
+          document.getElementById("tab-site").addEventListener("click", function () {
+            state.inspectorTab = "site";
+            updateInspectorTabs();
+            renderInspector();
+          });
+          document.getElementById("tab-cell").addEventListener("click", function () {
+            state.inspectorTab = "cell";
+            updateInspectorTabs();
+            renderInspector();
+          });
+
+          setupCanvasInteraction();
+          renderViewerHeader();
+          renderElementLegend();
+          renderInspector();
+          draw3D();
+        }
+
+        function updateInspectorTabs() {
+          document
+            .getElementById("tab-site")
+            .setAttribute("aria-selected", String(state.inspectorTab === "site"));
+          document
+            .getElementById("tab-cell")
+            .setAttribute("aria-selected", String(state.inspectorTab === "cell"));
+        }
+
+        function renderViewerHeader() {
+          const head = document.getElementById("viewer-head");
+          if (!head || state.selectedIdx < 0) return;
+          const c = CANDIDATES[state.selectedIdx];
+          const badges = [];
+          if (CAMPAIGN) {
+            const groups = new Map();
+            for (const member of c.members) {
+              const i = member.source_index;
+              if (!groups.has(i)) groups.set(i, []);
+              const shown = i === c.source_index && member.candidate_id === c.source_candidate_id;
+              const local = "#" + esc(member.candidate_id);
+              groups.get(i).push(shown ? "<b>" + local + " (shown)</b>" : local);
+            }
+            document.getElementById("family-members").innerHTML =
+              "<strong>Family #" +
+              esc(c.family_id) +
+              " · " +
+              esc(c.family_size) +
+              (c.family_size === 1 ? " member" : " members") +
+              "</strong>" +
+              Array.from(groups.keys())
+                .sort((a, b) => a - b)
+                .map(
+                  (i) =>
+                    "<span>" +
+                    esc(generatorLabel(GENERATORS[i])) +
+                    " · " +
+                    groups.get(i).join(", ") +
+                    "</span>",
+                )
+                .join("");
+          }
+          if (c.space_group)
+            badges.push(
+              '<span class="badge badge-neutral">' +
+                esc(c.space_group) +
+                " · family #" +
+                esc(c.family_id) +
+                "</span>",
+            );
+          if (c.comparison) {
+            const panel = document.getElementById("check");
+            const row = c.comparison;
+            const target = (p) => p.source === "candidate" && byId.get(String(p.id));
+            const link = (p) =>
+              target(p)
+                ? '<button type="button" data-pick="' +
+                  target(p).idx +
+                  '">#' +
+                  esc(p.id) +
+                  "</button>"
+                : esc(p.id);
+            const mixture = (phases) =>
+              phases
+                .map(
+                  (p) =>
+                    fmtNum(100 * p.fraction, 1) +
+                    "% " +
+                    fmtFormulaHtml(p.formula) +
+                    " (" +
+                    link(p) +
+                    ")",
+                )
+                .join(" + ");
+
+            const count = CANDIDATES.filter((x) => x.comparison?.formula === row.formula).length;
+            const signed = (x) => (x > 0 ? "+" : "") + fmtNum(x, 2);
+            const scoreLine = (model, rank, total, scores) =>
+              "<tr><td><strong>" +
+              esc(model) +
+              "</strong></td><td>" +
+              (rank == null ? "—" : esc(rank) + " of " + esc(total)) +
+              "</td><td>" +
+              signed(scores.vs_fixed_hull_mev_per_atom) +
+              "</td><td><strong>" +
+              fmtGap(scores.augmented_above_hull_mev_per_atom) +
+              "</strong></td></tr>";
+            const cross = row.cross_check;
+            const baseline =
+              '<table aria-label="Stability by model"><thead><tr><th>Model · meV/atom</th><th>Rank at this ratio</th>' +
+              "<th>vs. fixed MP phases</th><th>Above combined hull</th></tr></thead><tbody>" +
+              scoreLine(primary, row.rank, count, row) +
+              (cross
+                ? scoreLine(cross.model || secondary, c.cross_rank, cross.checked_in_formula, cross)
+                : "") +
+              "</tbody></table>";
+            const threshold = DATA.comparison.threshold_mev_per_atom;
+            const competing = [
+              ...row.augmented_decomposition,
+              ...(cross?.augmented_decomposition || []),
+            ];
+            const disagreements = Array.from(
+              new Set(
+                competing
+                  .filter((p) => target(p)?.model_difference > threshold)
+                  .map((p) => String(p.id)),
+              ),
+            ).map((id) => {
+              const rival = byId.get(id).comparison;
+              return (
+                '<div class="caution">Check ' +
+                fmtFormulaHtml(rival.formula) +
+                " " +
+                link({ source: "candidate", id }) +
+                " · vs. fixed phases, " +
+                esc(primary) +
+                " gives " +
+                signed(rival.vs_fixed_hull_mev_per_atom) +
+                " and " +
+                esc(rival.cross_check.model) +
+                " gives " +
+                signed(rival.cross_check.vs_fixed_hull_mev_per_atom) +
+                " meV/atom.</div>"
+              );
+            });
+            const lowering = [
+              [primary, row],
+              [cross?.model || secondary, cross],
+            ]
+              .filter(([, scores]) => scores?.hull_lowering_mev_per_atom > threshold)
+              .map(
+                ([model, scores]) =>
+                  '<div class="caution">Adding search results lowers the ' +
+                  esc(model) +
+                  " hull by " +
+                  fmtNum(scores.hull_lowering_mev_per_atom, 2) +
+                  " meV/atom.</div>",
+              );
+            const caution = (RUN.warnings || []).filter((w) =>
+              competing.some(
+                (p) => p.source === "candidate" && w.startsWith("Oxygen reference #" + p.id + " "),
+              ),
+            );
+            const matches = row.mp_matches.map(
+              (m) =>
+                (m.close == null
+                  ? "Geometric match"
+                  : m.close
+                    ? "Close match"
+                    : "Broad match only") +
+                " · " +
+                esc(m.material_id) +
+                " · MP reports " +
+                fmtNum(m.above_hull_mev_per_atom, 1) +
+                " meV/atom above its DFT hull",
+            );
+            panel.hidden = false;
+            panel.innerHTML =
+              baseline +
+              (cross
+                ? '<div class="subtitle">The cross-check uses single-point energies. The second model scores the same candidate geometries without relaxing them again.</div>'
+                : "") +
+              "<div><strong>Combined hulls · Lowest-energy phases at this ratio</strong> · atom fractions</div>" +
+              "<div>" +
+              esc(primary) +
+              " · " +
+              mixture(row.augmented_decomposition) +
+              "</div>" +
+              (cross?.augmented_decomposition
+                ? "<div>" +
+                  esc(cross.model || secondary) +
+                  " · " +
+                  mixture(cross.augmented_decomposition) +
+                  "</div>"
+                : "") +
+              disagreements.join("") +
+              lowering.join("") +
+              caution.map((w) => '<div class="caution">' + esc(w) + "</div>").join("") +
+              "<div>" +
+              (matches.length
+                ? matches.join("<br>")
+                : "No structural match in this snapshot. This alone does not establish novelty.") +
+              "</div>" +
+              "<details><summary>How to read this comparison</summary>" +
+              "<div>Rank compares structures with this formula. Each model ranks only the structures it checked.</div>" +
+              "<div>Each model evaluates the same fixed reference geometries from Materials Project " +
+              esc(DATA.comparison.database_version) +
+              " on its own energy scale. A positive gap means a reference phase or mixture has lower energy. A negative gap means this candidate is lower.</div>" +
+              (cross
+                ? "<div>The two signed gaps differ by " +
+                  fmtNum(c.model_difference, 2) +
+                  " meV/atom.</div>"
+                : "") +
+              "<div>Each combined hull includes all search results and " +
+              esc(DATA.comparison.reference_count) +
+              " fixed reference phases evaluated with that model. A zero gap means no lower-energy mixture was found among those phases.</div>" +
+              (cross && !cross.augmented_decomposition
+                ? "<div>Use --cross-all to compute the second combined hull.</div>"
+                : "") +
+              (row.fixed_decomposition
+                ? "<div>Fixed " +
+                  esc(primary) +
+                  " mixture · " +
+                  mixture(row.fixed_decomposition) +
+                  "</div>"
+                : "") +
+              (cross?.fixed_decomposition
+                ? "<div>Fixed " +
+                  esc(cross.model || secondary) +
+                  " mixture · " +
+                  mixture(cross.fixed_decomposition) +
+                  "</div>"
+                : "") +
+              (row.mp_matches.length
+                ? "<div>Close matches have normalized RMS ≤ 0.10 and volume error within ±10%. RMS is normalized by the free length per atom.</div>"
+                : "") +
+              row.mp_matches
+                .map(
+                  (m) =>
+                    "<div>" +
+                    esc(m.material_id) +
+                    " · RMS " +
+                    fmtNum(m.rms_normalized, 3) +
+                    " · volume error " +
+                    fmtNum(m.volume_error_percent, 1) +
+                    "%</div>",
+                )
+                .join("") +
+              "</details>";
+            wirePlotInteractions(panel);
+          }
+          if (c.label && !CAMPAIGN) {
+            badges.push('<span class="badge badge-accent">' + esc(c.label) + "</span>");
+          }
+          if (activeHull) {
+            const cls = c.gap == null ? "badge-neutral" : onHull(c) ? "badge-hull" : "badge-above";
+            badges.push('<span class="badge ' + cls + '">' + esc(hullText(c)) + "</span>");
+          } else if (c.energy_ev_per_atom !== null) {
+            badges.push(
+              '<span class="badge badge-neutral">E = ' +
+                fmtNum(c.energy_ev_per_atom, 4) +
+                " eV/at</span>",
+            );
+            const sameFormulaCount = CANDIDATES.filter(function (x) {
+              return x.formula === c.formula;
+            }).length;
+            if (c.formula_rel_mev !== null && c.formula_rel_mev > 0.01) {
+              badges.push(
+                '<span class="badge badge-above">+' +
+                  fmtNum(c.formula_rel_mev, 1) +
+                  " meV/at</span>",
+              );
+            } else if (c.formula_rel_mev === 0 && sameFormulaCount > 1) {
+              badges.push('<span class="badge badge-hull">Lowest in formula</span>');
+            }
+          } else {
+            badges.push(
+              '<span class="badge badge-neutral">Unrelaxed \u00b7 ' +
+                fmtNum(c.lattice.vol_per_atom, 2) +
+                " \u00c5\u00b3/at</span>",
+            );
+          }
+
+          head.innerHTML =
+            '<div class="cand-banner">' +
+            '<span class="cand-formula">' +
+            fmtFormulaHtml(c.formula) +
+            "</span>" +
+            '<span class="cand-id">#' +
+            esc(c.id) +
+            "</span>" +
+            '<span class="badge badge-neutral">' +
+            esc(c.n_atoms) +
+            " atom" +
+            (c.n_atoms === 1 ? "" : "s") +
+            (c.z_units > 1 ? " \u00b7 Z=" + esc(c.z_units) : "") +
+            "</span>" +
+            badges.join("") +
+            "</div>" +
+            '<div class="cand-nav">' +
+            '<button type="button" class="btn" id="btn-prev-cand" aria-label="Previous candidate">\u2190 Prev</button>' +
+            '<button type="button" class="btn" id="btn-next-cand" aria-label="Next candidate">Next \u2192</button>' +
+            "</div>";
+
+          document.getElementById("btn-prev-cand").addEventListener("click", function () {
+            stepCandidate(-1);
+          });
+          document.getElementById("btn-next-cand").addEventListener("click", function () {
+            stepCandidate(1);
+          });
+        }
+
+        function renderElementLegend() {
+          const leg = document.getElementById("el-legend");
+          if (!leg || state.selectedIdx < 0) return;
+          const c = CANDIDATES[state.selectedIdx];
+          const els = Object.keys(c.counts || {});
+          leg.innerHTML = els
+            .map(function (el) {
+              const pressed = state.highlightElement === el;
+              return (
+                '<button type="button" class="el-chip" data-hel="' +
+                esc(el) +
+                '" aria-pressed="' +
+                String(pressed) +
+                '">' +
+                '<span class="el-dot" style="background:' +
+                esc(elColor(el)) +
+                '"></span>' +
+                "<span>" +
+                esc(el) +
+                " \u00d7" +
+                esc(c.counts[el]) +
+                "</span></button>"
+              );
+            })
+            .join("");
+          leg.querySelectorAll("[data-hel]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              const el = btn.dataset.hel;
+              state.highlightElement = state.highlightElement === el ? null : el;
+              renderElementLegend();
+              draw3D();
+            });
+          });
+        }
+
+        function renderInspector() {
+          const body = document.getElementById("inspector-body");
+          if (!body || state.selectedIdx < 0) return;
+          const c = CANDIDATES[state.selectedIdx];
+          if (state.selectedSite >= c.n_atoms) state.selectedSite = 0;
+
+          if (state.inspectorTab === "site") {
+            const s = state.selectedSite;
+            const el = c.species[s];
+            const frac = c.frac[s];
+            const cart = c.cart[s];
+            const analysis = getSiteAnalysis(c, s);
+
+            const optionsHtml = c.species
+              .map(function (sp, idx) {
+                const f = c.frac[idx];
+                return (
+                  '<option value="' +
+                  idx +
+                  '"' +
+                  (idx === s ? " selected" : "") +
+                  ">Site #" +
+                  (idx + 1) +
+                  " \u2014 " +
+                  esc(sp) +
+                  " (" +
+                  f[0].toFixed(2) +
+                  ", " +
+                  f[1].toFixed(2) +
+                  ", " +
+                  f[2].toFixed(2) +
+                  ")</option>"
+                );
+              })
+              .join("");
+
+            const nbrRows = analysis.allNbrs.length
+              ? analysis.allNbrs
+                  .map(function (n) {
+                    const sh = "[" + n.shift.join(",") + "]";
+                    const isSelfImage = n.j === s;
+                    return (
+                      '<tr class="nbr-row' +
+                      (n.bonded ? "" : " next-shell") +
+                      '" data-jump="' +
+                      n.j +
+                      '" title="Click to inspect site #' +
+                      (n.j + 1) +
+                      '">' +
+                      '<td><span class="bond-pill' +
+                      (n.bonded ? "" : " shell") +
+                      '"></span>#' +
+                      (n.j + 1) +
+                      "</td>" +
+                      '<td><span class="el-dot" style="display:inline-block;vertical-align:middle;margin-right:4px;background:' +
+                      esc(elColor(n.el)) +
+                      '"></span>' +
+                      esc(n.el) +
+                      (isSelfImage ? " <small>(img)</small>" : "") +
+                      "</td>" +
+                      '<td class="num">' +
+                      fmtNum(n.d, 3) +
+                      "</td>" +
+                      '<td class="num">' +
+                      esc(sh) +
+                      "</td>" +
+                      "</tr>"
+                    );
+                  })
+                  .join("")
+              : '<tr><td colspan="4" style="color:var(--text-muted);text-align:center;padding:8px">No neighbors within search radius</td></tr>';
+
+            body.innerHTML =
+              '<select class="site-select" id="site-select" aria-label="Select atomic site">' +
+              optionsHtml +
+              "</select>" +
+              '<div class="stat-grid">' +
+              '<div class="stat-box"><div class="k">Coordination</div><div class="v">CN ' +
+              esc(analysis.cn) +
+              ' <span style="font-weight:500;font-family:var(--font-sans);font-size:11.5px;color:var(--text-muted)">(' +
+              esc(analysis.geom) +
+              ")</span></div></div>" +
+              '<div class="stat-box"><div class="k">Element</div><div class="v">' +
+              '<span class="el-dot" style="display:inline-block;vertical-align:middle;margin-right:5px;background:' +
+              esc(elColor(el)) +
+              '"></span>' +
+              esc(el) +
+              (elZ(el) ? " (Z=" + esc(elZ(el)) + ")" : "") +
+              "</div></div>" +
+              '<div class="stat-box"><div class="k">Bond range</div><div class="v">' +
+              (analysis.minD !== null
+                ? fmtNum(analysis.minD, 3) + "\u2013" + fmtNum(analysis.maxD, 3) + " \u00c5"
+                : "\u2014") +
+              "</div></div>" +
+              '<div class="stat-box"><div class="k">Mean bond</div><div class="v">' +
+              (analysis.meanD !== null ? fmtNum(analysis.meanD, 3) + " \u00c5" : "\u2014") +
+              "</div></div>" +
+              "</div>" +
+              '<div class="coord-line">' +
+              "<div><span>Fractional</span><code>(" +
+              frac
+                .map(function (v) {
+                  return v.toFixed(4);
+                })
+                .join(", ") +
+              ")</code></div>" +
+              "<div><span>Cartesian (\u00c5)</span><code>(" +
+              cart
+                .map(function (v) {
+                  return v.toFixed(3);
+                })
+                .join(", ") +
+              ")</code></div>" +
+              "</div>" +
+              '<div class="section-sub">Periodic neighbors (filled = bonded \u2264 ' +
+              esc(state.bondScale.toFixed(2)) +
+              "\u00d7 r_cov)</div>" +
+              '<table class="mini-table" aria-label="Periodic neighbors of selected site">' +
+              '<thead><tr><th>Site</th><th>El</th><th class="num">d (\u00c5)</th><th class="num">Image</th></tr></thead>' +
+              "<tbody>" +
+              nbrRows +
+              "</tbody>" +
+              "</table>";
+
+            document.getElementById("site-select").addEventListener("change", function (e) {
+              state.selectedSite = parseInt(e.target.value, 10) || 0;
+              renderInspector();
+              draw3D();
+            });
+            body.querySelectorAll("[data-jump]").forEach(function (tr) {
+              tr.addEventListener("click", function () {
+                state.selectedSite = parseInt(tr.dataset.jump, 10) || 0;
+                renderInspector();
+                draw3D();
+              });
+            });
+          } else {
+            const lat = c.lattice;
+            const stats = getPairAndElementStats(c);
+            const pairRows = stats.pairs.length
+              ? stats.pairs
+                  .map(function (p) {
+                    return (
+                      "<tr><td><strong>" +
+                      esc(p.pair) +
+                      '</strong></td><td class="num">' +
+                      esc(p.count) +
+                      '</td><td class="num">' +
+                      fmtNum(p.min, 3) +
+                      "\u2013" +
+                      fmtNum(p.max, 3) +
+                      '</td><td class="num">' +
+                      fmtNum(p.mean, 3) +
+                      "</td></tr>"
+                    );
+                  })
+                  .join("")
+              : '<tr><td colspan="4" style="color:var(--text-muted);text-align:center;padding:8px">No bonds at current cutoff (' +
+                esc(state.bondScale.toFixed(2)) +
+                "\u00d7)</td></tr>";
+
+            const cnChips = stats.elSummary
+              .map(function (s) {
+                const range = s.minCn === s.maxCn ? String(s.minCn) : s.minCn + "\u2013" + s.maxCn;
+                return (
+                  '<span class="badge badge-neutral"><span class="el-dot" style="background:' +
+                  esc(elColor(s.el)) +
+                  '"></span>' +
+                  esc(s.el) +
+                  ": CN " +
+                  esc(s.avgCn.toFixed(1)) +
+                  " (" +
+                  esc(range) +
+                  ")</span>"
+                );
+              })
+              .join(" ");
+
+            const metaRows = [];
+            if (c.active_energy !== null)
+              metaRows.push([
+                "Energy · " + (activeHull?.model || RUN.model || "search"),
+                fmtNum(c.active_energy, 5) + " eV/atom",
+              ]);
+            if (c.formation_ev_per_atom !== null && activeHull?.key !== "secondary")
+              metaRows.push([
+                "Sampled formation ΔHf",
+                fmtNum(c.formation_ev_per_atom, 5) + " eV/atom",
+              ]);
+            if (activeHull)
+              metaRows.push([
+                "Above " + hullName(),
+                c.gap == null ? "Unavailable" : fmtGap(c.gap) + " meV/atom",
+              ]);
+            if (c.fmax_ev_per_ang !== null)
+              metaRows.push(["Max force", fmtNum(c.fmax_ev_per_ang, 4) + " eV/\u00c5"]);
+            if (c.stress_max_gpa !== null)
+              metaRows.push(["Max stress", fmtNum(c.stress_max_gpa, 4) + " GPa"]);
+            if (c.backend) metaRows.push(["Backend", c.backend]);
+            if (c.attempt) {
+              const att = c.attempt;
+              const origin =
+                (att.operator || "unknown") +
+                (att.generation !== null && att.generation !== undefined
+                  ? " (gen " + att.generation + ")"
+                  : "") +
+                (att.parents && att.parents.length ? " \u2190 #" + att.parents.join(", #") : "");
+              metaRows.push(["Origin", origin]);
+              if (att.steps !== null && att.steps !== undefined) {
+                metaRows.push(["Relax steps", att.steps + " (" + att.evaluations + " evals)"]);
+              }
+            }
+            const extras = c.extras || {};
+            Object.keys(extras).forEach(function (k) {
+              metaRows.push([k, extras[k]]);
+            });
+
+            const metaHtml = metaRows.length
+              ? '<div class="section-sub">Properties &amp; Provenance</div><dl class="kv-list" style="background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:7px 9px">' +
+                metaRows
+                  .map(function (r) {
+                    return "<dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd>";
+                  })
+                  .join("") +
+                "</dl>"
+              : "";
+
+            body.innerHTML =
+              '<div class="stat-grid three">' +
+              '<div class="stat-box"><div class="k">a (\u00c5)</div><div class="v">' +
+              fmtNum(lat.a, 3) +
+              "</div></div>" +
+              '<div class="stat-box"><div class="k">b (\u00c5)</div><div class="v">' +
+              fmtNum(lat.b, 3) +
+              "</div></div>" +
+              '<div class="stat-box"><div class="k">c (\u00c5)</div><div class="v">' +
+              fmtNum(lat.c, 3) +
+              "</div></div>" +
+              '<div class="stat-box"><div class="k">\u03b1 (\u00b0)</div><div class="v">' +
+              fmtNum(lat.alpha, 1) +
+              "</div></div>" +
+              '<div class="stat-box"><div class="k">\u03b2 (\u00b0)</div><div class="v">' +
+              fmtNum(lat.beta, 1) +
+              "</div></div>" +
+              '<div class="stat-box"><div class="k">\u03b3 (\u00b0)</div><div class="v">' +
+              fmtNum(lat.gamma, 1) +
+              "</div></div>" +
+              "</div>" +
+              '<div class="stat-grid">' +
+              '<div class="stat-box"><div class="k">Volume</div><div class="v">' +
+              fmtNum(lat.volume, 2) +
+              " \u00c5\u00b3 (" +
+              fmtNum(lat.vol_per_atom, 2) +
+              "/at)</div></div>" +
+              '<div class="stat-box"><div class="k">Density / Min d</div><div class="v">' +
+              (lat.density !== null ? fmtNum(lat.density, 2) + " g/cm\u00b3" : "\u2014") +
+              " \u00b7 " +
+              fmtNum(c.min_dist, 2) +
+              " \u00c5</div></div>" +
+              "</div>" +
+              '<div class="section-sub">Coordination by element</div>' +
+              '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
+              cnChips +
+              "</div>" +
+              '<div class="section-sub">Pairwise bond lengths (\u00c5)</div>' +
+              '<table class="mini-table" aria-label="Pairwise bond length statistics">' +
+              '<thead><tr><th>Pair</th><th class="num">n</th><th class="num">Min\u2013Max</th><th class="num">Mean</th></tr></thead>' +
+              "<tbody>" +
+              pairRows +
+              "</tbody>" +
+              "</table>" +
+              metaHtml;
+          }
+        }
+
+        // --- 3D Canvas Engine ---
+        let spinRaf = null;
+        let lastSpinTs = 0;
+
+        function startSpinLoop() {
+          if (spinRaf !== null) return;
+          lastSpinTs = performance.now();
+          function tick(ts) {
+            if (!state.autoSpin) {
+              spinRaf = null;
+              return;
+            }
+            const dt = Math.min(0.05, (ts - lastSpinTs) / 1000);
+            lastSpinTs = ts;
+            state.rot = matMul(rotAxisAngle([0, 1, 0], dt * 0.55), state.rot);
+            draw3D();
+            spinRaf = requestAnimationFrame(tick);
+          }
+          spinRaf = requestAnimationFrame(tick);
+        }
+
+        function setupCanvasInteraction() {
+          const canvas = document.getElementById("cell3d");
+          if (!canvas) return;
+          let dragging = false;
+          let moved = false;
+          let panMode = false;
+          let startX = 0,
+            startY = 0;
+          let lastX = 0,
+            lastY = 0;
+
+          canvas.addEventListener("pointerdown", function (e) {
+            if (e.button !== 0 && e.button !== 2) return;
+            dragging = true;
+            moved = false;
+            panMode = e.shiftKey || e.button === 2;
+            startX = lastX = e.clientX;
+            startY = lastY = e.clientY;
+            canvas.setPointerCapture(e.pointerId);
+            if (state.autoSpin) {
+              state.autoSpin = false;
+              const sb = document.getElementById("btn-spin");
+              if (sb) sb.setAttribute("aria-pressed", "false");
+            }
+          });
+
+          canvas.addEventListener("pointermove", function (e) {
+            if (!dragging) return;
+            const dx = e.clientX - lastX;
+            const dy = e.clientY - lastY;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            if (Math.hypot(e.clientX - startX, e.clientY - startY) > 4) moved = true;
+            if (panMode) {
+              state.panX += dx;
+              state.panY += dy;
+            } else {
+              const speed = 0.0085;
+              if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+                const rx = rotAxisAngle([1, 0, 0], dy * speed);
+                const ry = rotAxisAngle([0, 1, 0], dx * speed);
+                state.rot = matMul(ry, matMul(rx, state.rot));
+              }
+            }
+            draw3D();
+          });
+
+          canvas.addEventListener("pointerup", function (e) {
+            if (!dragging) return;
+            dragging = false;
+            try {
+              canvas.releasePointerCapture(e.pointerId);
+            } catch (_) {}
+            if (!moved) {
+              const rect = canvas.getBoundingClientRect();
+              const px = e.clientX - rect.left;
+              const py = e.clientY - rect.top;
+              pickSiteAt(px, py);
+            }
+          });
+
+          canvas.addEventListener("contextmenu", function (e) {
+            e.preventDefault();
+          });
+
+          canvas.addEventListener(
+            "wheel",
+            function (e) {
+              e.preventDefault();
+              const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+              state.zoom = Math.max(0.45, Math.min(3.5, state.zoom * factor));
+              draw3D();
+            },
+            { passive: false },
+          );
+
+          canvas.addEventListener("dblclick", function () {
+            state.rot = makeIsoRot();
+            state.zoom = 1.0;
+            state.panX = 0;
+            state.panY = 0;
+            draw3D();
+          });
+
+          canvas.addEventListener("keydown", function (e) {
+            const step = 0.14;
+            if (e.key === "ArrowLeft") {
+              state.rot = matMul(rotAxisAngle([0, 1, 0], -step), state.rot);
+              e.preventDefault();
+              draw3D();
+            } else if (e.key === "ArrowRight") {
+              state.rot = matMul(rotAxisAngle([0, 1, 0], step), state.rot);
+              e.preventDefault();
+              draw3D();
+            } else if (e.key === "ArrowUp") {
+              state.rot = matMul(rotAxisAngle([1, 0, 0], -step), state.rot);
+              e.preventDefault();
+              draw3D();
+            } else if (e.key === "ArrowDown") {
+              state.rot = matMul(rotAxisAngle([1, 0, 0], step), state.rot);
+              e.preventDefault();
+              draw3D();
+            } else if (e.key === "+" || e.key === "=") {
+              state.zoom = Math.min(3.5, state.zoom * 1.15);
+              e.preventDefault();
+              draw3D();
+            } else if (e.key === "-") {
+              state.zoom = Math.max(0.45, state.zoom / 1.15);
+              e.preventDefault();
+              draw3D();
+            } else if (e.key === "r" || e.key === "R") {
+              state.rot = makeIsoRot();
+              state.zoom = 1;
+              state.panX = 0;
+              state.panY = 0;
+              draw3D();
+            }
+          });
+
+          if (typeof ResizeObserver !== "undefined") {
+            const ro = new ResizeObserver(function () {
+              draw3D();
+            });
+            ro.observe(canvas.parentElement);
+          } else {
+            window.addEventListener("resize", draw3D);
+          }
+        }
+
+        function pickSiteAt(px, py) {
+          // Hit targets are stored front-to-back (highest z first)
+          for (let i = state.hitTargets.length - 1; i >= 0; i--) {
+            const t = state.hitTargets[i];
+            const dist = Math.hypot(px - t.x, py - t.y);
+            if (dist <= t.r + 4) {
+              state.selectedSite = t.siteIdx;
+              state.inspectorTab = "site";
+              updateInspectorTabs();
+              renderInspector();
+              draw3D();
+              return;
+            }
+          }
+        }
+
+        function buildSceneGeometry(cand) {
+          const cell = cand.cell_ang;
+          const a = cell[0],
+            b = cell[1],
+            c = cell[2];
+          const isSuper = state.periodicMode === "super2";
+          const isBoundary = state.periodicMode === "boundary";
+
+          const center = isSuper ? vAdd(a, vAdd(b, c)) : vScale(vAdd(a, vAdd(b, c)), 0.5);
+
+          const atoms = [];
+          const atomKeyMap = new Map();
+
+          function addAtom(siteIdx, da, db, dc, isGhost) {
+            const key = siteIdx + ":" + da + ":" + db + ":" + dc;
+            if (atomKeyMap.has(key)) {
+              const existing = atomKeyMap.get(key);
+              if (!isGhost) existing.ghost = false;
+              return existing;
+            }
+            const base = cand.cart[siteIdx];
+            const pos = [
+              base[0] + da * a[0] + db * b[0] + dc * c[0],
+              base[1] + da * a[1] + db * b[1] + dc * c[1],
+              base[2] + da * a[2] + db * b[2] + dc * c[2],
+            ];
+            const item = {
+              key: key,
+              siteIdx: siteIdx,
+              el: cand.species[siteIdx],
+              pos: pos,
+              shift: [da, db, dc],
+              ghost: isGhost,
+              primary: da === 0 && db === 0 && dc === 0,
+            };
+            atoms.push(item);
+            atomKeyMap.set(key, item);
+            return item;
+          }
+
+          if (isSuper) {
+            for (let da = 0; da <= 1; da++) {
+              for (let db = 0; db <= 1; db++) {
+                for (let dc = 0; dc <= 1; dc++) {
+                  for (let i = 0; i < cand.n_atoms; i++) {
+                    addAtom(i, da, db, dc, !(da === 0 && db === 0 && dc === 0));
+                  }
+                }
+              }
+            }
+          } else {
+            for (let i = 0; i < cand.n_atoms; i++) {
+              addAtom(i, 0, 0, 0, false);
+              if (isBoundary) {
+                const f = cand.frac[i];
+                const eps = 0.08;
+                const xs = f[0] < eps ? [0, 1] : f[0] > 1 - eps ? [0, -1] : [0];
+                const ys = f[1] < eps ? [0, 1] : f[1] > 1 - eps ? [0, -1] : [0];
+                const zs = f[2] < eps ? [0, 1] : f[2] > 1 - eps ? [0, -1] : [0];
+                for (let ix = 0; ix < xs.length; ix++) {
+                  for (let iy = 0; iy < ys.length; iy++) {
+                    for (let iz = 0; iz < zs.length; iz++) {
+                      if (xs[ix] === 0 && ys[iy] === 0 && zs[iz] === 0) continue;
+                      addAtom(i, xs[ix], ys[iy], zs[iz], true);
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          const bonds = [];
+          const seenBonds = new Set();
+
+          function addBond(a1, a2, d, isSelectedBond) {
+            const k = a1.key < a2.key ? a1.key + "|" + a2.key : a2.key + "|" + a1.key;
+            if (seenBonds.has(k)) return;
+            seenBonds.add(k);
+            bonds.push({ a1: a1, a2: a2, d: d, selected: isSelectedBond });
+          }
+
+          if (isSuper) {
+            // Draw bonds between atoms that exist inside the 2x2x2 supercell
+            for (let da = 0; da <= 1; da++) {
+              for (let db = 0; db <= 1; db++) {
+                for (let dc = 0; dc <= 1; dc++) {
+                  for (let i = 0; i < cand.n_atoms; i++) {
+                    const src = atomKeyMap.get(i + ":" + da + ":" + db + ":" + dc);
+                    const nbrs = (cand.neighbors && cand.neighbors[i]) || [];
+                    for (let k = 0; k < nbrs.length; k++) {
+                      const n = nbrs[k];
+                      if (!isBonded(cand, i, n)) continue;
+                      const ta = da + n[2],
+                        tb = db + n[3],
+                        tc = dc + n[4];
+                      const dst = atomKeyMap.get(n[0] + ":" + ta + ":" + tb + ":" + tc);
+                      if (!dst) continue;
+                      const isSel =
+                        (da === 0 && db === 0 && dc === 0 && i === state.selectedSite) ||
+                        (ta === 0 && tb === 0 && tc === 0 && n[0] === state.selectedSite);
+                      addBond(src, dst, n[1], isSel);
+                    }
+                  }
+                }
+              }
+            }
+          } else {
+            for (let i = 0; i < cand.n_atoms; i++) {
+              const src = atomKeyMap.get(i + ":0:0:0");
+              const nbrs = (cand.neighbors && cand.neighbors[i]) || [];
+              for (let k = 0; k < nbrs.length; k++) {
+                const n = nbrs[k];
+                if (!isBonded(cand, i, n)) continue;
+                const j = n[0],
+                  d = n[1],
+                  da = n[2],
+                  db = n[3],
+                  dc = n[4];
+                const inUnit = da === 0 && db === 0 && dc === 0;
+                const dst = inUnit ? atomKeyMap.get(j + ":0:0:0") : addAtom(j, da, db, dc, true);
+                const isSel = i === state.selectedSite || (inUnit && j === state.selectedSite);
+                addBond(src, dst, d, isSel);
+              }
+            }
+          }
+
+          // Unit cell box corners (primary cell [0,1]^3)
+          const boxCorners = [
+            [0, 0, 0],
+            a,
+            b,
+            c,
+            vAdd(a, b),
+            vAdd(a, c),
+            vAdd(b, c),
+            vAdd(a, vAdd(b, c)),
+          ];
+          const boxEdges = [
+            [0, 1, "a"],
+            [0, 2, "b"],
+            [0, 3, "c"],
+            [1, 4, null],
+            [1, 5, null],
+            [2, 4, null],
+            [2, 6, null],
+            [3, 5, null],
+            [3, 6, null],
+            [4, 7, null],
+            [5, 7, null],
+            [6, 7, null],
+          ];
+
+          return {
+            center: center,
+            atoms: atoms,
+            bonds: bonds,
+            boxCorners: boxCorners,
+            boxEdges: boxEdges,
+            isSuper: isSuper,
+          };
+        }
+
+        function draw3D() {
+          const canvas = document.getElementById("cell3d");
+          if (!canvas || state.selectedIdx < 0) return;
+          const cand = CANDIDATES[state.selectedIdx];
+          const rect = canvas.parentElement.getBoundingClientRect();
+          const w = Math.max(200, Math.round(rect.width));
+          const h = Math.max(200, Math.round(rect.height));
+          const dpr = Math.min(2, window.devicePixelRatio || 1);
+          if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+            canvas.width = Math.round(w * dpr);
+            canvas.height = Math.round(h * dpr);
+          }
+
+          const ctx = canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+          const cs = getComputedStyle(document.documentElement);
+          const bg = cs.getPropertyValue("--canvas-bg").trim() || "#fafcff";
+          const cellFront = cs.getPropertyValue("--cell-front").trim() || "rgba(15,23,42,0.5)";
+          const cellBack = cs.getPropertyValue("--cell-back").trim() || "rgba(15,23,42,0.2)";
+          const textCol = cs.getPropertyValue("--text").trim() || "#0f172a";
+          const accentCol = cs.getPropertyValue("--accent").trim() || "#2563eb";
+          const surfaceCol = cs.getPropertyValue("--surface").trim() || "#ffffff";
+
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, w, h);
+
+          const scene = buildSceneGeometry(cand);
+          const center = scene.center;
+
+          // Bounding radius for automatic framing
+          let maxR = 1.5;
+          for (let i = 0; i < scene.boxCorners.length; i++) {
+            const r = vNorm(vSub(scene.boxCorners[i], center));
+            if (r > maxR) maxR = r;
+          }
+          for (let i = 0; i < scene.atoms.length; i++) {
+            const r = vNorm(vSub(scene.atoms[i].pos, center)) + 0.55;
+            if (r > maxR) maxR = r;
+          }
+
+          const minDim = Math.min(w, h);
+          const baseScale = ((minDim * 0.42) / maxR) * state.zoom;
+          const camDist = maxR * 4.8;
+          const cx = w * 0.5 + state.panX;
+          const cy = h * 0.5 + state.panY;
+
+          function project(pt) {
+            const rel = vSub(pt, center);
+            const r = matVec(state.rot, rel);
+            const persp = camDist / Math.max(1.0, camDist - r[2]);
+            return {
+              x: cx + r[0] * baseScale * persp,
+              y: cy - r[1] * baseScale * persp,
+              z: r[2],
+              persp: persp,
+            };
+          }
+
+          // Project box corners & draw back edges
+          const pCorners = scene.boxCorners.map(project);
+          const axisColors = { a: "#ef4444", b: "#10b981", c: "#3b82f6" };
+
+          function drawBoxEdges(frontPass) {
+            for (let i = 0; i < scene.boxEdges.length; i++) {
+              const e = scene.boxEdges[i];
+              const p1 = pCorners[e[0]],
+                p2 = pCorners[e[1]];
+              const avgZ = (p1.z + p2.z) * 0.5;
+              const isFront = avgZ >= 0;
+              if (isFront !== frontPass) continue;
+              ctx.save();
+              ctx.beginPath();
+              ctx.moveTo(p1.x, p1.y);
+              ctx.lineTo(p2.x, p2.y);
+              if (e[2]) {
+                ctx.strokeStyle = axisColors[e[2]];
+                ctx.lineWidth = 2.0;
+                ctx.globalAlpha = isFront ? 0.92 : 0.52;
+              } else {
+                ctx.strokeStyle = isFront ? cellFront : cellBack;
+                ctx.lineWidth = isFront ? 1.15 : 0.9;
+                if (!isFront) ctx.setLineDash([4, 4]);
+              }
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+
+          drawBoxEdges(false);
+
+          // Prepare depth-sorted primitives (atoms + bonds)
+          const projAtom = new Map();
+          const primitives = [];
+          for (let i = 0; i < scene.atoms.length; i++) {
+            const a = scene.atoms[i];
+            const p = project(a.pos);
+            const radAng = Math.max(0.36, Math.min(0.72, elRadius(a.el) * 0.38));
+            const rPx = Math.max(6, Math.min(28, radAng * baseScale * p.persp));
+            const info = { atom: a, p: p, rPx: rPx };
+            projAtom.set(a.key, info);
+            primitives.push({ kind: "atom", z: p.z, info: info });
+          }
+
+          for (let i = 0; i < scene.bonds.length; i++) {
+            const b = scene.bonds[i];
+            const i1 = projAtom.get(b.a1.key);
+            const i2 = projAtom.get(b.a2.key);
+            if (!i1 || !i2) continue;
+            const midZ = (i1.p.z + i2.p.z) * 0.5 - 0.01;
+            primitives.push({ kind: "bond", z: midZ, bond: b, i1: i1, i2: i2 });
+          }
+
+          primitives.sort(function (a, b) {
+            return a.z - b.z;
+          });
+
+          const hitTargets = [];
+          const selectedBondLabels = [];
+          const hlEl = state.highlightElement;
+
+          for (let idx = 0; idx < primitives.length; idx++) {
+            const item = primitives[idx];
+            if (item.kind === "bond") {
+              const b = item.bond;
+              const p1 = item.i1.p,
+                p2 = item.i2.p;
+              const mx = (p1.x + p2.x) * 0.5;
+              const my = (p1.y + p2.y) * 0.5;
+              const bothGhost = b.a1.ghost && b.a2.ghost;
+              const oneGhost = b.a1.ghost || b.a2.ghost;
+              let alpha = b.selected ? 0.96 : bothGhost ? 0.28 : oneGhost ? 0.52 : 0.85;
+              if (hlEl && b.a1.el !== hlEl && b.a2.el !== hlEl) alpha *= 0.22;
+
+              const baseW = Math.max(
+                2.0,
+                Math.min(6.0, baseScale * 0.095 * ((p1.persp + p2.persp) * 0.5)),
+              );
+              const lw = b.selected ? baseW * 1.38 : baseW;
+
+              ctx.save();
+              ctx.lineCap = "round";
+              ctx.globalAlpha = alpha;
+              if (b.selected) {
+                ctx.beginPath();
+                ctx.moveTo(p1.x, p1.y);
+                ctx.lineTo(p2.x, p2.y);
+                ctx.strokeStyle = accentCol;
+                ctx.lineWidth = lw + 3.2;
+                ctx.globalAlpha = 0.32;
+                ctx.stroke();
+                ctx.globalAlpha = alpha;
+              }
+              // Split color bond halves
+              ctx.lineWidth = lw;
+              ctx.beginPath();
+              ctx.moveTo(p1.x, p1.y);
+              ctx.lineTo(mx, my);
+              ctx.strokeStyle = elColor(b.a1.el);
+              ctx.stroke();
+
+              ctx.beginPath();
+              ctx.moveTo(mx, my);
+              ctx.lineTo(p2.x, p2.y);
+              ctx.strokeStyle = elColor(b.a2.el);
+              ctx.stroke();
+
+              // Subtle specular center highlight along bond
+              ctx.beginPath();
+              ctx.moveTo(p1.x, p1.y);
+              ctx.lineTo(p2.x, p2.y);
+              ctx.strokeStyle = "rgba(255,255,255,0.28)";
+              ctx.lineWidth = Math.max(1, lw * 0.26);
+              ctx.stroke();
+              ctx.restore();
+
+              if (
+                b.selected &&
+                selectedBondLabels.length < 4 &&
+                !selectedBondLabels.some((l) => Math.abs(l.x - mx) < 52 && Math.abs(l.y - my) < 21)
+              ) {
+                selectedBondLabels.push({ x: mx, y: my, text: b.d.toFixed(2) + "\u00c5" });
+              }
+            } else {
+              const a = item.info.atom;
+              const p = item.info.p;
+              const r = item.info.rPx;
+              const isSel = a.primary && a.siteIdx === state.selectedSite;
+              const isSelGhost = a.ghost && a.siteIdx === state.selectedSite;
+              const hex = elColor(a.el);
+              const rgb = hexToRgb(hex);
+
+              let alpha = a.ghost ? (scene.isSuper ? 0.62 : 0.44) : 1.0;
+              if (hlEl && a.el !== hlEl) alpha *= 0.2;
+
+              ctx.save();
+              ctx.globalAlpha = alpha;
+
+              // Selection glow halo
+              if (isSel) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, r + 5.5, 0, Math.PI * 2);
+                ctx.strokeStyle = accentCol;
+                ctx.lineWidth = 2.6;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, r + 9, 0, Math.PI * 2);
+                ctx.strokeStyle = accentCol;
+                ctx.globalAlpha = 0.28;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                ctx.globalAlpha = alpha;
+              } else if (isSelGhost) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, r + 3.5, 0, Math.PI * 2);
+                ctx.setLineDash([3, 3]);
+                ctx.strokeStyle = accentCol;
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.setLineDash([]);
+              }
+
+              // 3D shaded sphere
+              const grad = ctx.createRadialGradient(
+                p.x - r * 0.32,
+                p.y - r * 0.32,
+                r * 0.08,
+                p.x,
+                p.y,
+                r,
+              );
+              grad.addColorStop(0, rgbaStr(mixRgb(rgb, [255, 255, 255], 0.68), 1));
+              grad.addColorStop(0.42, rgbaStr(rgb, 1));
+              grad.addColorStop(1, rgbaStr(mixRgb(rgb, [10, 15, 30], 0.48), 1));
+
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+              ctx.fillStyle = grad;
+              ctx.fill();
+
+              ctx.strokeStyle = a.ghost ? "rgba(100,116,139,0.75)" : "rgba(15,23,42,0.38)";
+              ctx.lineWidth = isSel ? 1.8 : 1.0;
+              if (a.ghost && !scene.isSuper) ctx.setLineDash([2.5, 2.5]);
+              ctx.stroke();
+              ctx.setLineDash([]);
+
+              // Atom label
+              if (state.labelMode !== "off" && (!a.ghost || scene.isSuper) && r >= 9) {
+                const lbl = state.labelMode === "idx" ? String(a.siteIdx + 1) : a.el;
+                ctx.font =
+                  "650 " +
+                  Math.max(9.5, Math.min(12.5, Math.round(r * 0.85))) +
+                  "px -apple-system,system-ui,sans-serif";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillStyle = contrastText(hex);
+                ctx.fillText(lbl, p.x, p.y + 0.5);
+              }
+
+              ctx.restore();
+              hitTargets.push({ x: p.x, y: p.y, r: r, siteIdx: a.siteIdx });
+            }
+          }
+
+          drawBoxEdges(true);
+
+          // Axis labels (a, b, c)
+          ctx.save();
+          ctx.font = "700 11.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          const axisSpecs = [
+            { idx: 1, name: "a", col: axisColors.a },
+            { idx: 2, name: "b", col: axisColors.b },
+            { idx: 3, name: "c", col: axisColors.c },
+          ];
+          const p0 = pCorners[0];
+          axisSpecs.forEach(function (ax) {
+            const pe = pCorners[ax.idx];
+            const dx = pe.x - p0.x,
+              dy = pe.y - p0.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const lx = pe.x + (dx / len) * 11;
+            const ly = pe.y + (dy / len) * 11;
+            ctx.fillStyle = ax.col;
+            ctx.fillText(ax.name, lx, ly);
+          });
+          ctx.restore();
+
+          // Selected site bond distance pills
+          if (selectedBondLabels.length) {
+            ctx.save();
+            ctx.font = "600 10px ui-monospace,SFMono-Regular,Menlo,monospace";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            for (let i = 0; i < selectedBondLabels.length; i++) {
+              const bl = selectedBondLabels[i];
+              const tw = ctx.measureText(bl.text).width + 8;
+              ctx.fillStyle = surfaceCol;
+              ctx.globalAlpha = 0.88;
+              ctx.beginPath();
+              ctx.roundRect
+                ? ctx.roundRect(bl.x - tw / 2, bl.y - 7.5, tw, 15, 4)
+                : ctx.rect(bl.x - tw / 2, bl.y - 7.5, tw, 15);
+              ctx.fill();
+              ctx.strokeStyle = accentCol;
+              ctx.lineWidth = 0.9;
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = textCol;
+              ctx.fillText(bl.text, bl.x, bl.y + 0.5);
+            }
+            ctx.restore();
+          }
+
+          state.hitTargets = hitTargets;
+        }
+
+        // --- Render 3: Phase / Energy / Structure Plot ---
+        function renderPlot() {
+          const card = document.getElementById("plot-card");
+          if (!CANDIDATES.length) {
+            card.hidden = true;
+            return;
+          }
+          card.hidden = false;
+          const mode = DATA.plot_mode;
+
+          if (mode === "ternary_hull" || mode === "ternary_energy") {
+            renderTernaryCard(card, Boolean(activeHull));
+          } else if (mode === "binary_hull" || mode === "binary_energy") {
+            renderBinaryCard(card, Boolean(activeHull));
+          } else if (mode === "energy_landscape") {
+            renderEnergyLandscapeCard(card);
+          } else {
+            renderStructureOnlyCard(card);
+          }
+          if (activeHull) {
+            const note = document.createElement("p");
+            note.className = "hull-context";
+            const missing = CANDIDATES.filter((c) => c.gap == null).length;
+            note.textContent =
+              activeHull.label +
+              " · Gap in meV/atom" +
+              (activeHull.key !== "sampled" &&
+              CAPS.multi_composition &&
+              state.plotTab === "primary" &&
+              (ELEMENTS.length === 2 || ELEMENTS.length === 3)
+                ? " · Tie lines omitted because the reference structures are outside this plot."
+                : "") +
+              (missing ? " · " + missing + " candidates lack scores on this hull." : "");
+            card.querySelector(".card-head").after(note);
+          }
+        }
+
+        function renderTernaryCard(card, hasHull) {
+          const isPrimary = state.plotTab === "primary";
+          const selCand = CANDIDATES[state.selectedIdx];
+          const comps = compositions;
+          const compByFormula = Object.fromEntries(
+            comps.map(function (c) {
+              return [c.formula, c];
+            }),
+          );
+
+          card.innerHTML =
+            '<div class="card-head">' +
+            "<h2>" +
+            (hasHull ? "Ternary stability map" : "Ternary Composition Map") +
+            "</h2>" +
+            '<div class="seg" role="tablist" aria-label="Plot view">' +
+            '<button type="button" role="tab" data-ptab="primary" aria-selected="' +
+            String(isPrimary) +
+            '">Ternary Triangle</button>' +
+            '<button type="button" role="tab" data-ptab="secondary" aria-selected="' +
+            String(!isPrimary) +
+            '">' +
+            (hasHull ? "Hull gap by formula" : "Energy vs Formula") +
+            "</button>" +
+            "</div>" +
+            "</div>" +
+            '<div id="plot-body"></div>';
+
+          card.querySelectorAll("[data-ptab]").forEach(function (b) {
+            b.addEventListener("click", function () {
+              state.plotTab = b.dataset.ptab;
+              renderPlot();
+            });
+          });
+
+          const body = document.getElementById("plot-body");
+          if (!isPrimary) {
+            renderCompositionStripPlot(body, hasHull);
+            return;
+          }
+
+          // Gibbs triangle mapping: E0 bottom-left, E1 bottom-right, E2 top
+          const xy = function (fr) {
+            const f0 = fr[0] || 0,
+              f1 = fr[1] || 0,
+              f2 = fr[2] || 0;
+            return [42 * f0 + 362 * f1 + 202 * f2, 304 * (f0 + f1) + 27 * f2];
+          };
+
+          let svg =
+            '<path d="M42 304 L202 27 L362 304 Z" fill="var(--teal-soft)" stroke="var(--border-strong)" stroke-width="1.3"/>';
+          // 25% gridlines
+          for (let j = 0; j < 3; j++) {
+            for (let u = 0.25; u < 1; u += 0.25) {
+              const pA = [0, 0, 0];
+              pA[j] = u;
+              pA[(j + 1) % 3] = 1 - u;
+              const pB = [0, 0, 0];
+              pB[j] = u;
+              pB[(j + 2) % 3] = 1 - u;
+              const sA = xy(pA),
+                sB = xy(pB);
+              svg +=
+                '<path d="M' +
+                sA[0].toFixed(1) +
+                " " +
+                sA[1].toFixed(1) +
+                " L" +
+                sB[0].toFixed(1) +
+                " " +
+                sB[1].toFixed(1) +
+                '" stroke="var(--text-soft)" stroke-opacity="0.22" stroke-dasharray="3 4"/>';
+            }
+          }
+          // Lower convex hull tie-line facets
+          if (activeHull?.key === "sampled" && DATA.ternary_facets?.length) {
+            DATA.ternary_facets.forEach(function (poly) {
+              const pts = poly
+                .map(function (fname) {
+                  const cp = compByFormula[fname];
+                  return cp
+                    ? xy(cp.fracs)
+                        .map(function (v) {
+                          return v.toFixed(1);
+                        })
+                        .join(",")
+                    : "";
+                })
+                .filter(Boolean)
+                .join(" ");
+              if (pts) {
+                svg +=
+                  '<polygon points="' +
+                  pts +
+                  '" fill="none" stroke="var(--teal)" stroke-opacity="0.55" stroke-width="1.25"/>';
+              }
+            });
+          }
+          // Corner element labels
+          svg +=
+            '<g font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--text)">' +
+            '<text x="27" y="321">' +
+            esc(ELEMENTS[0] || "A") +
+            "</text>" +
+            '<text x="377" y="321">' +
+            esc(ELEMENTS[1] || "B") +
+            "</text>" +
+            '<text x="202" y="15">' +
+            esc(ELEMENTS[2] || "C") +
+            "</text></g>";
+
+          // Plot composition points (draw above-hull first, on-hull on top)
+          const sortedComps = comps.slice().sort(function (a, b) {
+            return Number(onHull(a)) - Number(onHull(b));
+          });
+          const selComp = compByFormula[selCand.formula];
+          if (selComp) {
+            const sp = xy(selComp.fracs);
+            svg +=
+              '<circle cx="' +
+              sp[0].toFixed(1) +
+              '" cy="' +
+              sp[1].toFixed(1) +
+              '" r="10.5" fill="none" stroke="var(--accent)" stroke-width="2.2"/>';
+          }
+
+          sortedComps.forEach(function (cp) {
+            const pt = xy(cp.fracs);
+            const isOn = hasHull && onHull(cp);
+            const fill = hasHull ? hullColor(cp) : "var(--accent)";
+            const r = isOn ? 5.6 : 4.5;
+            const tip =
+              fmtFormulaText(cp.formula) +
+              " \u00b7 " +
+              (hasHull ? hullText(cp) : "E = " + fmtNum(cp.energy_ev_per_atom, 4) + " eV/atom") +
+              " (" +
+              cp.count +
+              " struct" +
+              (cp.count === 1 ? "" : "s") +
+              ")";
+            svg +=
+              '<g class="plot-point" data-bidx="' +
+              cp.best_idx +
+              '" data-tip="' +
+              esc(tip) +
+              '" transform="translate(' +
+              pt[0].toFixed(1) +
+              " " +
+              pt[1].toFixed(1) +
+              ')" role="button" tabindex="0" aria-label="' +
+              esc(tip) +
+              '">' +
+              '<circle r="9" fill="transparent"/>' +
+              '<circle class="dot-main" r="' +
+              r +
+              '" fill="' +
+              fill +
+              '" stroke="var(--surface)" stroke-width="1.3"/></g>';
+          });
+
+          // Callout for selected composition
+          if (selComp) {
+            const sp = xy(selComp.fracs);
+            const side = sp[0] <= 202 ? 1 : -1;
+            const dy = sp[1] > 240 ? -24 : 20;
+            svg +=
+              '<g pointer-events="none">' +
+              '<path d="M' +
+              (sp[0] + side * 8).toFixed(1) +
+              " " +
+              (sp[1] + Math.sign(dy) * 7).toFixed(1) +
+              " l" +
+              side * 16 +
+              " " +
+              dy +
+              " h" +
+              side * 10 +
+              '" stroke="var(--text)" stroke-width="1.1" fill="none"/>' +
+              '<text x="' +
+              (sp[0] + side * 38).toFixed(1) +
+              '" y="' +
+              (sp[1] + Math.sign(dy) * 7 + dy + 4).toFixed(1) +
+              '" font-size="13" font-weight="700" text-anchor="' +
+              (side > 0 ? "start" : "end") +
+              '" fill="var(--text)" stroke="var(--surface)" stroke-width="3.5" paint-order="stroke">' +
+              fmtFormulaHtml(selComp.formula) +
+              "</text></g>";
+          }
+
+          const onCnt = comps.filter(onHull).length;
+          const missing = comps.filter((c) => c.gap == null).length;
+          const polyList = CANDIDATES.filter((c) => c.formula === selCand.formula).sort(compareGap);
+          const fracBars = (selComp ? selComp.fracs : [0, 0, 0])
+            .map(function (v, idx) {
+              if (v <= 0) return "";
+              return (
+                '<div style="flex:' +
+                v +
+                ";background:" +
+                esc(elColor(ELEMENTS[idx] || "")) +
+                '"></div>'
+              );
+            })
+            .join("");
+          const fracLabels = (selComp ? selComp.fracs : [0, 0, 0])
+            .map(function (v, idx) {
+              return "<span>" + esc(ELEMENTS[idx] || "") + " " + (v * 100).toFixed(1) + "%</span>";
+            })
+            .join("");
+
+          const legendHtml = hasHull
+            ? '<div class="plot-legend"><span><i class="lg-dot" style="background:var(--teal-bright)"></i>' +
+              onCnt +
+              " on hull</span>" +
+              '<span><i class="lg-dot" style="background:var(--amber-bright)"></i>' +
+              (comps.length - onCnt - missing) +
+              " above hull</span>" +
+              (missing
+                ? '<span><i class="lg-dot" style="background:var(--text-soft)"></i>' +
+                  missing +
+                  " unavailable</span>"
+                : "") +
+              (activeHull.key === "sampled" && DATA.ternary_facets.length
+                ? '<span><i class="lg-line" style="background:var(--teal)"></i>Sampled tie lines</span>'
+                : "") +
+              "</div>"
+            : '<div class="plot-legend"><span><i class="lg-dot" style="background:var(--accent)"></i>Sampled compositions (hull incomplete)</span></div>';
+
+          body.innerHTML =
+            '<div class="plot-grid-ternary">' +
+            '<div class="plot-svg-wrap">' +
+            '<svg viewBox="0 0 404 334" role="img" aria-label="Ternary phase diagram">' +
+            svg +
+            "</svg>" +
+            '<div class="tooltip" id="plot-tip"></div>' +
+            legendHtml +
+            "</div>" +
+            '<div class="plot-aside">' +
+            '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">' +
+            "<h3>" +
+            fmtFormulaHtml(selCand.formula) +
+            "</h3>" +
+            '<span class="badge ' +
+            (!hasHull || selComp.gap == null
+              ? "badge-neutral"
+              : onHull(selComp)
+                ? "badge-hull"
+                : "badge-above") +
+            '">' +
+            (hasHull
+              ? selComp.gap == null
+                ? "Unavailable"
+                : onHull(selComp)
+                  ? "On hull"
+                  : "+" + fmtGap(selComp.gap) + " meV/atom"
+              : "Composition") +
+            "</span></div>" +
+            (hasHull && selComp.gap != null
+              ? '<div class="section-sub">Dot · #' +
+                esc(CANDIDATES[selComp.best_idx].id) +
+                " has the lowest gap here</div>"
+              : "") +
+            '<div class="frac-bar">' +
+            fracBars +
+            "</div>" +
+            '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-muted)">' +
+            fracLabels +
+            "</div>" +
+            (selCand.formation_ev_per_atom !== null && activeHull?.key === "sampled"
+              ? '<div style="display:flex;justify-content:space-between;font-size:12px"><span>Formation \u0394Hf · #' +
+                esc(selCand.id) +
+                '</span><strong style="font-family:var(--font-mono)">' +
+                fmtNum(selCand.formation_ev_per_atom, 4) +
+                " eV/at</strong></div>"
+              : "") +
+            '<div class="section-sub">Structures at ' +
+            fmtFormulaHtml(selCand.formula) +
+            " (" +
+            polyList.length +
+            ")</div>" +
+            '<div class="poly-list">' +
+            polyList
+              .map(function (c) {
+                const metric = hasHull
+                  ? c.gap == null
+                    ? "Unavailable"
+                    : fmtGap(c.gap) + " meV/atom"
+                  : fmtNum(c.energy_ev_per_atom, 4) + " eV/atom";
+                return (
+                  '<button type="button" class="poly-btn' +
+                  (c.idx === state.selectedIdx ? " active" : "") +
+                  '" data-pick="' +
+                  c.idx +
+                  '">' +
+                  "<span>#" +
+                  esc(c.id) +
+                  " \u00b7 " +
+                  esc(c.n_atoms) +
+                  " at</span>" +
+                  '<span style="font-family:var(--font-mono)">' +
+                  esc(metric) +
+                  "</span></button>"
+                );
+              })
+              .join("") +
+            "</div>" +
+            "</div>" +
+            "</div>";
+
+          wirePlotInteractions(body);
+        }
+
+        function renderCompositionStripPlot(container, hasHull) {
+          const comps = compositions.slice().sort(function (a, b) {
+            const va = hasHull ? (a.gap ?? Infinity) : (a.energy_ev_per_atom ?? 1e9);
+            const vb = hasHull ? (b.gap ?? Infinity) : (b.energy_ev_per_atom ?? 1e9);
+            return va - vb;
+          });
+          const W = 660,
+            H = 240,
+            ml = 58,
+            mr = 18,
+            mt = 16,
+            mb = 58;
+          const pw = W - ml - mr,
+            ph = H - mt - mb;
+
+          const ys = CANDIDATES.map(function (c) {
+            return hasHull ? c.gap : c.energy_ev_per_atom;
+          }).filter(function (v) {
+            return v !== null;
+          });
+
+          const yMin = hasHull ? 0 : Math.min.apply(null, ys);
+          const yMaxRaw = Math.max(hasHull ? 1 : -Infinity, ...ys);
+          const ySpan = Math.max(1e-4, yMaxRaw - yMin);
+          const yLo = hasHull ? 0 : yMin - ySpan * 0.08;
+          const yHi = yMaxRaw + ySpan * 0.1;
+
+          const sx = function (i) {
+            return ml + (comps.length <= 1 ? pw * 0.5 : (i / (comps.length - 1)) * pw);
+          };
+          const sy = function (v) {
+            return mt + ph - ((v - yLo) / (yHi - yLo)) * ph;
+          };
+          const formulaIdx = Object.fromEntries(
+            comps.map(function (c, i) {
+              return [c.formula, i];
+            }),
+          );
+
+          let svg = "";
+          for (let t = 0; t <= 4; t++) {
+            const val = yLo + (t / 4) * (yHi - yLo);
+            const y = sy(val);
+            svg +=
+              '<line x1="' +
+              ml +
+              '" y1="' +
+              y.toFixed(1) +
+              '" x2="' +
+              (W - mr) +
+              '" y2="' +
+              y.toFixed(1) +
+              '" stroke="var(--border)" stroke-dasharray="3 3"/>';
+            svg +=
+              '<text x="' +
+              (ml - 7) +
+              '" y="' +
+              (y + 3.5).toFixed(1) +
+              '" font-size="10.5" text-anchor="end" fill="var(--text-muted)">' +
+              esc(hasHull && yHi > 10 ? val.toFixed(0) : val.toFixed(2)) +
+              "</text>";
+          }
+          svg +=
+            '<line x1="' +
+            ml +
+            '" y1="' +
+            (mt + ph) +
+            '" x2="' +
+            (W - mr) +
+            '" y2="' +
+            (mt + ph) +
+            '" stroke="var(--border-strong)"/>';
+          svg +=
+            '<text x="14" y="' +
+            (mt + ph / 2) +
+            '" font-size="11" fill="var(--text-muted)" text-anchor="middle" transform="rotate(-90 14 ' +
+            (mt + ph / 2) +
+            ')">' +
+            esc(hasHull ? "Above hull (meV/atom)" : "Energy (eV/atom)") +
+            "</text>";
+
+          comps.forEach(function (cp, i) {
+            const x = sx(i);
+            svg +=
+              '<text x="' +
+              x.toFixed(1) +
+              '" y="' +
+              (mt + ph + 12) +
+              '" font-size="10" fill="var(--text-muted)" text-anchor="end" transform="rotate(-42 ' +
+              x.toFixed(1) +
+              " " +
+              (mt + ph + 12) +
+              ')">' +
+              fmtFormulaHtml(cp.formula) +
+              "</text>";
+          });
+
+          CANDIDATES.forEach(function (c) {
+            const fi = formulaIdx[c.formula];
+            const val = hasHull ? c.gap : c.energy_ev_per_atom;
+            if (fi === undefined || val === null) return;
+            const x = sx(fi),
+              y = sy(val);
+            const isSel = c.idx === state.selectedIdx;
+            const fill = hasHull ? hullColor(c) : "var(--accent)";
+            const tip =
+              "#" +
+              c.id +
+              " " +
+              fmtFormulaText(c.formula) +
+              " \u00b7 " +
+              (hasHull ? hullText(c) : fmtNum(val, 4) + " eV/atom");
+            if (isSel) {
+              svg +=
+                '<circle cx="' +
+                x.toFixed(1) +
+                '" cy="' +
+                y.toFixed(1) +
+                '" r="9" fill="none" stroke="var(--accent)" stroke-width="2"/>';
+            }
+            svg +=
+              '<g class="plot-point" data-bidx="' +
+              c.idx +
+              '" data-tip="' +
+              esc(tip) +
+              '" transform="translate(' +
+              x.toFixed(1) +
+              " " +
+              y.toFixed(1) +
+              ')" role="button" tabindex="0" aria-label="' +
+              esc(tip) +
+              '">' +
+              '<circle r="8" fill="transparent"/>' +
+              '<circle class="dot-main" r="' +
+              (isSel ? 5.2 : 4) +
+              '" fill="' +
+              fill +
+              '" stroke="var(--surface)" stroke-width="1.2"/></g>';
+          });
+
+          container.innerHTML =
+            '<div class="plot-svg-wrap">' +
+            '<svg viewBox="0 0 ' +
+            W +
+            " " +
+            H +
+            '" role="img" aria-label="Energy by composition scatter plot">' +
+            svg +
+            "</svg>" +
+            '<div class="tooltip" id="plot-tip"></div>' +
+            "</div>";
+          wirePlotInteractions(container);
+        }
+
+        function renderBinaryCard(card, hasHull) {
+          const isHullView = hasHull && state.plotTab === "primary";
+          const formation = activeHull?.key === "sampled" && DATA.binary_hull.length >= 2;
+          const drawEnvelope = isHullView && formation;
+          card.innerHTML =
+            '<div class="card-head">' +
+            "<h2>" +
+            (isHullView
+              ? formation
+                ? "Sampled binary convex hull"
+                : "Binary stability map"
+              : "Energy vs composition") +
+            "</h2>" +
+            (hasHull
+              ? '<div class="seg" role="tablist"><button type="button" role="tab" data-ptab="primary" aria-selected="' +
+                String(isHullView) +
+                '">' +
+                (formation ? "Convex hull (ΔHf)" : "Hull gap") +
+                "</button>" +
+                '<button type="button" role="tab" data-ptab="secondary" aria-selected="' +
+                String(!isHullView) +
+                '">Total Energy</button></div>'
+              : '<span class="badge badge-neutral">Hull incomplete</span>') +
+            "</div>" +
+            '<div id="plot-body"></div>';
+
+          card.querySelectorAll("[data-ptab]").forEach(function (b) {
+            b.addEventListener("click", function () {
+              state.plotTab = b.dataset.ptab;
+              renderPlot();
+            });
+          });
+
+          const W = 660,
+            H = 250,
+            ml = 62,
+            mr = 22,
+            mt = 18,
+            mb = 42;
+          const pw = W - ml - mr,
+            ph = H - mt - mb;
+
+          const pts = CANDIDATES.map(function (c) {
+            const x = c.fracs && c.fracs.length >= 2 ? c.fracs[1] : 0;
+            const y = isHullView ? (formation ? c.formation_ev_per_atom : c.gap) : c.active_energy;
+            return { c: c, x: x, y: y };
+          }).filter(function (p) {
+            return Number.isFinite(p.y);
+          });
+
+          if (!pts.length) {
+            document.getElementById("plot-body").textContent = "No scores available in this view.";
+            return;
+          }
+          const yVals = pts.map(function (p) {
+            return p.y;
+          });
+          const yMin = Math.min.apply(null, yVals),
+            yMax = Math.max.apply(null, yVals);
+          const pad = Math.max(0.05, (yMax - yMin) * 0.12);
+          const yLo = yMin - pad,
+            yHi = yMax + pad;
+          const sx = function (x) {
+            return ml + x * pw;
+          };
+          const sy = function (y) {
+            return mt + ph - ((y - yLo) / (yHi - yLo)) * ph;
+          };
+
+          let svg = "";
+          for (let t = 0; t <= 4; t++) {
+            const yv = yLo + (t / 4) * (yHi - yLo);
+            const y = sy(yv);
+            svg +=
+              '<line x1="' +
+              ml +
+              '" y1="' +
+              y.toFixed(1) +
+              '" x2="' +
+              (W - mr) +
+              '" y2="' +
+              y.toFixed(1) +
+              '" stroke="var(--border)" stroke-dasharray="3 3"/>';
+            svg +=
+              '<text x="' +
+              (ml - 7) +
+              '" y="' +
+              (y + 3.5).toFixed(1) +
+              '" font-size="10.5" text-anchor="end" fill="var(--text-muted)">' +
+              esc(fmtNum(yv, 2)) +
+              "</text>";
+          }
+          if (isHullView && yLo < 0 && yHi > 0) {
+            const y0 = sy(0);
+            svg +=
+              '<line x1="' +
+              ml +
+              '" y1="' +
+              y0.toFixed(1) +
+              '" x2="' +
+              (W - mr) +
+              '" y2="' +
+              y0.toFixed(1) +
+              '" stroke="var(--border-strong)" stroke-dasharray="5 4"/>';
+          }
+          for (let t = 0; t <= 4; t++) {
+            const xv = t / 4;
+            const x = sx(xv);
+            svg +=
+              '<line x1="' +
+              x.toFixed(1) +
+              '" y1="' +
+              mt +
+              '" x2="' +
+              x.toFixed(1) +
+              '" y2="' +
+              (mt + ph) +
+              '" stroke="var(--border)" stroke-opacity="0.5"/>';
+            svg +=
+              '<text x="' +
+              x.toFixed(1) +
+              '" y="' +
+              (mt + ph + 16) +
+              '" font-size="10.5" text-anchor="middle" fill="var(--text-muted)">' +
+              esc(xv.toFixed(2)) +
+              "</text>";
+          }
+          svg +=
+            '<line x1="' +
+            ml +
+            '" y1="' +
+            (mt + ph) +
+            '" x2="' +
+            (W - mr) +
+            '" y2="' +
+            (mt + ph) +
+            '" stroke="var(--border-strong)"/>';
+          svg +=
+            '<text x="' +
+            (ml + pw / 2) +
+            '" y="' +
+            (H - 6) +
+            '" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--text-muted)">Mole fraction x(' +
+            esc(ELEMENTS[1] || "B") +
+            ")  [" +
+            esc(ELEMENTS[0] || "A") +
+            " \u2192 " +
+            esc(ELEMENTS[1] || "B") +
+            "]</text>";
+          svg +=
+            '<text x="15" y="' +
+            (mt + ph / 2) +
+            '" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--text-muted)" transform="rotate(-90 15 ' +
+            (mt + ph / 2) +
+            ')">' +
+            esc(
+              isHullView
+                ? formation
+                  ? "Formation energy ΔHf (eV/atom)"
+                  : "Above hull (meV/atom)"
+                : "Energy (eV/atom)",
+            ) +
+            "</text>";
+
+          if (drawEnvelope) {
+            const polyPts = DATA.binary_hull
+              .map(function (h) {
+                return sx(h.x).toFixed(1) + "," + sy(h.formation_ev_per_atom).toFixed(1);
+              })
+              .join(" ");
+            svg +=
+              '<polyline points="' +
+              polyPts +
+              '" fill="none" stroke="var(--teal)" stroke-width="2.2"/>';
+            DATA.binary_hull.forEach(function (h) {
+              const hx = sx(h.x),
+                hy = sy(h.formation_ev_per_atom);
+              const anchor = h.x < 0.05 ? "start" : h.x > 0.95 ? "end" : "middle";
+              const ly = hy > mt + ph - 18 ? hy - 11 : hy + 16;
+              svg +=
+                '<text x="' +
+                hx.toFixed(1) +
+                '" y="' +
+                ly.toFixed(1) +
+                '" font-size="11.5" font-weight="700" text-anchor="' +
+                anchor +
+                '" fill="var(--teal)" stroke="var(--surface)" stroke-width="3" paint-order="stroke" pointer-events="none">' +
+                fmtFormulaHtml(h.formula) +
+                "</text>";
+            });
+          }
+
+          pts.forEach(function (p) {
+            const c = p.c;
+            const x = sx(p.x),
+              y = sy(p.y);
+            const isSel = c.idx === state.selectedIdx;
+            const isOn = hasHull && onHull(c);
+            const fill = hasHull ? hullColor(c) : "var(--accent)";
+            const tip =
+              "#" +
+              c.id +
+              " " +
+              fmtFormulaText(c.formula) +
+              " · " +
+              (isHullView && !formation
+                ? ""
+                : (drawEnvelope ? "ΔHf=" : "E=") + fmtNum(p.y, 4) + " eV/atom") +
+              (hasHull ? (isHullView && !formation ? "" : " · ") + hullText(c) : "");
+            if (isSel) {
+              svg +=
+                '<circle cx="' +
+                x.toFixed(1) +
+                '" cy="' +
+                y.toFixed(1) +
+                '" r="9.5" fill="none" stroke="var(--accent)" stroke-width="2.2"/>';
+            }
+            svg +=
+              '<g class="plot-point" data-bidx="' +
+              c.idx +
+              '" data-tip="' +
+              esc(tip) +
+              '" transform="translate(' +
+              x.toFixed(1) +
+              " " +
+              y.toFixed(1) +
+              ')" role="button" tabindex="0" aria-label="' +
+              esc(tip) +
+              '">' +
+              '<circle r="8" fill="transparent"/>' +
+              '<circle class="dot-main" r="' +
+              (isOn ? 5.3 : 4.1) +
+              '" fill="' +
+              fill +
+              '" stroke="var(--surface)" stroke-width="1.2"/></g>';
+          });
+
+          const body = document.getElementById("plot-body");
+          body.innerHTML =
+            '<div class="plot-svg-wrap">' +
+            '<svg viewBox="0 0 ' +
+            W +
+            " " +
+            H +
+            '" role="img" aria-label="Binary phase diagram">' +
+            svg +
+            "</svg>" +
+            '<div class="tooltip" id="plot-tip"></div>' +
+            (hasHull
+              ? '<div class="plot-legend"><span><i class="lg-dot" style="background:var(--teal-bright)"></i>On hull</span>' +
+                '<span><i class="lg-dot" style="background:var(--amber-bright)"></i>Above hull</span>' +
+                (drawEnvelope
+                  ? '<span><i class="lg-line" style="background:var(--teal)"></i>Lower convex hull</span>'
+                  : "") +
+                "</div>"
+              : "") +
+            "</div>";
+          wirePlotInteractions(body);
+        }
+
+        function renderEnergyLandscapeCard(card) {
+          const isVolView = state.plotTab === "primary";
+          card.innerHTML =
+            '<div class="card-head">' +
+            (activeHull ? "<h2>Stability by structure</h2>" : "<h2>Energy Landscape</h2>") +
+            '<div class="seg" role="tablist">' +
+            '<button type="button" role="tab" data-ptab="primary" aria-selected="' +
+            String(isVolView) +
+            '">' +
+            (activeHull ? "Hull gap" : "ΔE") +
+            " vs Vol/atom</button>" +
+            '<button type="button" role="tab" data-ptab="secondary" aria-selected="' +
+            String(!isVolView) +
+            '">' +
+            (activeHull ? "Hull gap" : "ΔE") +
+            " vs Rank</button>" +
+            "</div>" +
+            "</div>" +
+            '<div id="plot-body"></div>';
+
+          card.querySelectorAll("[data-ptab]").forEach(function (b) {
+            b.addEventListener("click", function () {
+              state.plotTab = b.dataset.ptab;
+              renderPlot();
+            });
+          });
+
+          const W = 660,
+            H = 225,
+            ml = 62,
+            mr = 22,
+            mt = 16,
+            mb = 40;
+          const pw = W - ml - mr,
+            ph = H - mt - mb;
+
+          const ranked = CANDIDATES.filter((c) =>
+            activeHull ? c.gap != null : c.active_energy != null,
+          ).sort(compareGap);
+          const pts = ranked.map(function (c, rankIdx) {
+            return {
+              c: c,
+              x: isVolView ? (c.lattice.vol_per_atom ?? rankIdx + 1) : rankIdx + 1,
+              y: activeHull ? c.gap : c.rel_energy_mev,
+            };
+          });
+
+          const xs = pts.map(function (p) {
+            return p.x;
+          });
+          const ys = pts.map(function (p) {
+            return p.y;
+          });
+          const xMin = Math.min.apply(null, xs),
+            xMax = Math.max.apply(null, xs);
+          const xPad = isVolView ? Math.max(0.4, (xMax - xMin) * 0.12) : 0.6;
+          const xLo = xMin - xPad,
+            xHi = xMax + xPad;
+          const yHi = Math.max(10, Math.max.apply(null, ys) * 1.15);
+
+          const sx = function (x) {
+            return ml + ((x - xLo) / Math.max(1e-6, xHi - xLo)) * pw;
+          };
+          const sy = function (y) {
+            return mt + ph - (y / yHi) * ph;
+          };
+
+          let svg = "";
+          for (let t = 0; t <= 4; t++) {
+            const yv = (t / 4) * yHi;
+            const y = sy(yv);
+            svg +=
+              '<line x1="' +
+              ml +
+              '" y1="' +
+              y.toFixed(1) +
+              '" x2="' +
+              (W - mr) +
+              '" y2="' +
+              y.toFixed(1) +
+              '" stroke="var(--border)" stroke-dasharray="3 3"/>';
+            svg +=
+              '<text x="' +
+              (ml - 7) +
+              '" y="' +
+              (y + 3.5).toFixed(1) +
+              '" font-size="10.5" text-anchor="end" fill="var(--text-muted)">' +
+              esc(yv.toFixed(0)) +
+              "</text>";
+          }
+          const xTicks = isVolView ? 5 : Math.min(pts.length, 8);
+          for (let t = 0; t < xTicks; t++) {
+            const xv = xTicks <= 1 ? xMin : xMin + (t / (xTicks - 1)) * (xMax - xMin);
+            const x = sx(xv);
+            svg +=
+              '<text x="' +
+              x.toFixed(1) +
+              '" y="' +
+              (mt + ph + 16) +
+              '" font-size="10.5" text-anchor="middle" fill="var(--text-muted)">' +
+              esc(isVolView ? xv.toFixed(1) : Math.round(xv)) +
+              "</text>";
+          }
+          svg +=
+            '<line x1="' +
+            ml +
+            '" y1="' +
+            (mt + ph) +
+            '" x2="' +
+            (W - mr) +
+            '" y2="' +
+            (mt + ph) +
+            '" stroke="var(--border-strong)"/>';
+          svg +=
+            '<text x="' +
+            (ml + pw / 2) +
+            '" y="' +
+            (H - 5) +
+            '" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--text-muted)">' +
+            esc(
+              isVolView
+                ? "Volume per atom (\u00c5\u00b3/atom)"
+                : activeHull
+                  ? "Hull gap rank"
+                  : "Energy rank",
+            ) +
+            "</text>";
+          svg +=
+            '<text x="15" y="' +
+            (mt + ph / 2) +
+            '" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--text-muted)" transform="rotate(-90 15 ' +
+            (mt + ph / 2) +
+            ')">' +
+            (activeHull ? "Above hull" : "ΔE above lowest") +
+            " (meV/atom)</text>";
+
+          pts.forEach(function (p, i) {
+            const c = p.c;
+            const x = sx(p.x),
+              y = sy(p.y);
+            const isSel = c.idx === state.selectedIdx;
+            const fill = activeHull
+              ? hullColor(c)
+              : i === 0
+                ? "var(--teal-bright)"
+                : "var(--accent)";
+            const tip =
+              "#" +
+              c.id +
+              " " +
+              fmtFormulaText(c.formula) +
+              " · " +
+              (activeHull
+                ? hullText(c)
+                : "E=" +
+                  fmtNum(c.energy_ev_per_atom, 4) +
+                  " eV/atom (+" +
+                  fmtNum(p.y, 1) +
+                  " meV/atom)") +
+              " · " +
+              fmtNum(c.lattice.vol_per_atom, 2) +
+              " Å³/atom";
+            if (isSel) {
+              svg +=
+                '<circle cx="' +
+                x.toFixed(1) +
+                '" cy="' +
+                y.toFixed(1) +
+                '" r="9.5" fill="none" stroke="var(--accent)" stroke-width="2.2"/>';
+            }
+            svg +=
+              '<g class="plot-point" data-bidx="' +
+              c.idx +
+              '" data-tip="' +
+              esc(tip) +
+              '" transform="translate(' +
+              x.toFixed(1) +
+              " " +
+              y.toFixed(1) +
+              ')" role="button" tabindex="0" aria-label="' +
+              esc(tip) +
+              '">' +
+              '<circle r="9" fill="transparent"/>' +
+              '<circle class="dot-main" r="' +
+              (i === 0 ? 5.6 : 4.6) +
+              '" fill="' +
+              fill +
+              '" stroke="var(--surface)" stroke-width="1.3"/></g>';
+          });
+
+          const body = document.getElementById("plot-body");
+          body.innerHTML =
+            '<div class="plot-svg-wrap">' +
+            '<svg viewBox="0 0 ' +
+            W +
+            " " +
+            H +
+            '" role="img" aria-label="Energy landscape scatter plot">' +
+            svg +
+            "</svg>" +
+            '<div class="tooltip" id="plot-tip"></div>' +
+            "</div>";
+          wirePlotInteractions(body);
+        }
+
+        function renderStructureOnlyCard(card) {
+          if (CANDIDATES.length < 2) {
+            card.hidden = true;
+            return;
+          }
+          card.innerHTML =
+            '<div class="card-head">' +
+            "<h2>Structural Comparison</h2>" +
+            '<span class="badge badge-neutral">Unrelaxed geometry \u00b7 No energy or hull keys</span>' +
+            "</div>" +
+            '<div id="plot-body"></div>';
+
+          const W = 660,
+            H = 215,
+            ml = 58,
+            mr = 22,
+            mt = 16,
+            mb = 40;
+          const pw = W - ml - mr,
+            ph = H - mt - mb;
+
+          const pts = CANDIDATES.map(function (c) {
+            return { c: c, x: c.lattice.vol_per_atom ?? 0, y: c.min_dist ?? 0 };
+          });
+          const xs = pts.map(function (p) {
+            return p.x;
+          });
+          const ys = pts.map(function (p) {
+            return p.y;
+          });
+          const xMin = Math.min.apply(null, xs),
+            xMax = Math.max.apply(null, xs);
+          const yMin = Math.min.apply(null, ys),
+            yMax = Math.max.apply(null, ys);
+          const xPad = Math.max(0.5, (xMax - xMin) * 0.14);
+          const yPad = Math.max(0.15, (yMax - yMin) * 0.16);
+          const xLo = xMin - xPad,
+            xHi = xMax + xPad;
+          const yLo = Math.max(0, yMin - yPad),
+            yHi = yMax + yPad;
+
+          const sx = function (x) {
+            return ml + ((x - xLo) / Math.max(1e-6, xHi - xLo)) * pw;
+          };
+          const sy = function (y) {
+            return mt + ph - ((y - yLo) / Math.max(1e-6, yHi - yLo)) * ph;
+          };
+
+          let svg = "";
+          for (let t = 0; t <= 4; t++) {
+            const yv = yLo + (t / 4) * (yHi - yLo);
+            const y = sy(yv);
+            svg +=
+              '<line x1="' +
+              ml +
+              '" y1="' +
+              y.toFixed(1) +
+              '" x2="' +
+              (W - mr) +
+              '" y2="' +
+              y.toFixed(1) +
+              '" stroke="var(--border)" stroke-dasharray="3 3"/>';
+            svg +=
+              '<text x="' +
+              (ml - 7) +
+              '" y="' +
+              (y + 3.5).toFixed(1) +
+              '" font-size="10.5" text-anchor="end" fill="var(--text-muted)">' +
+              esc(yv.toFixed(2)) +
+              "</text>";
+          }
+          for (let t = 0; t <= 4; t++) {
+            const xv = xLo + (t / 4) * (xHi - xLo);
+            const x = sx(xv);
+            svg +=
+              '<text x="' +
+              x.toFixed(1) +
+              '" y="' +
+              (mt + ph + 16) +
+              '" font-size="10.5" text-anchor="middle" fill="var(--text-muted)">' +
+              esc(xv.toFixed(1)) +
+              "</text>";
+          }
+          svg +=
+            '<line x1="' +
+            ml +
+            '" y1="' +
+            (mt + ph) +
+            '" x2="' +
+            (W - mr) +
+            '" y2="' +
+            (mt + ph) +
+            '" stroke="var(--border-strong)"/>';
+          svg +=
+            '<text x="' +
+            (ml + pw / 2) +
+            '" y="' +
+            (H - 5) +
+            '" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--text-muted)">Volume per atom (\u00c5\u00b3/atom)</text>';
+          svg +=
+            '<text x="15" y="' +
+            (mt + ph / 2) +
+            '" font-size="11.5" font-weight="600" text-anchor="middle" fill="var(--text-muted)" transform="rotate(-90 15 ' +
+            (mt + ph / 2) +
+            ')">Min periodic distance (\u00c5)</text>';
+
+          pts.forEach(function (p) {
+            const c = p.c;
+            const x = sx(p.x),
+              y = sy(p.y);
+            const isSel = c.idx === state.selectedIdx;
+            const tip =
+              "#" +
+              c.id +
+              (c.label ? " (" + c.label + ")" : "") +
+              " " +
+              fmtFormulaText(c.formula) +
+              " \u00b7 V/at=" +
+              fmtNum(p.x, 2) +
+              " \u00c5\u00b3 \u00b7 d_min=" +
+              fmtNum(p.y, 3) +
+              " \u00c5";
+            if (isSel) {
+              svg +=
+                '<circle cx="' +
+                x.toFixed(1) +
+                '" cy="' +
+                y.toFixed(1) +
+                '" r="9.5" fill="none" stroke="var(--accent)" stroke-width="2.2"/>';
+            }
+            svg +=
+              '<g class="plot-point" data-bidx="' +
+              c.idx +
+              '" data-tip="' +
+              esc(tip) +
+              '" transform="translate(' +
+              x.toFixed(1) +
+              " " +
+              y.toFixed(1) +
+              ')" role="button" tabindex="0" aria-label="' +
+              esc(tip) +
+              '">' +
+              '<circle r="9" fill="transparent"/>' +
+              '<circle class="dot-main" r="5" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.3"/></g>';
+          });
+
+          const body = document.getElementById("plot-body");
+          body.innerHTML =
+            '<div class="plot-svg-wrap">' +
+            '<svg viewBox="0 0 ' +
+            W +
+            " " +
+            H +
+            '" role="img" aria-label="Volume per atom vs minimum bond distance">' +
+            svg +
+            "</svg>" +
+            '<div class="tooltip" id="plot-tip"></div>' +
+            "</div>";
+          wirePlotInteractions(body);
+        }
+
+        function wirePlotInteractions(scope) {
+          const tipEl = scope.querySelector("#plot-tip");
+          const wrap = scope.querySelector(".plot-svg-wrap");
+
+          scope.querySelectorAll(".plot-point").forEach(function (g) {
+            g.addEventListener("click", function () {
+              const idx = parseInt(g.dataset.bidx, 10);
+              if (Number.isFinite(idx)) selectCandidate(idx);
+            });
+            g.addEventListener("keydown", function (e) {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                g.click();
+              }
+            });
+            if (tipEl && wrap) {
+              g.addEventListener("pointerenter", function (e) {
+                tipEl.textContent = g.dataset.tip || "";
+                tipEl.classList.add("show");
+                positionTip(e);
+              });
+              g.addEventListener("pointermove", positionTip);
+              g.addEventListener("pointerleave", function () {
+                tipEl.classList.remove("show");
+              });
+            }
+          });
+
+          scope.querySelectorAll("[data-pick]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              const idx = parseInt(btn.dataset.pick, 10);
+              if (Number.isFinite(idx)) selectCandidate(idx);
+            });
+          });
+
+          function positionTip(e) {
+            const r = wrap.getBoundingClientRect();
+            let left = e.clientX - r.left + 12;
+            let top = e.clientY - r.top - 30;
+            if (left + tipEl.offsetWidth > r.width - 6)
+              left = Math.max(6, e.clientX - r.left - tipEl.offsetWidth - 12);
+            if (top < 4) top = e.clientY - r.top + 14;
+            tipEl.style.left = left + "px";
+            tipEl.style.top = top + "px";
+          }
+        }
+
+        function generatorLabel(source) {
+          return "Run " + (source.source_index + 1) + " · " + source.model + " · " + source.method;
+        }
+
+        function renderCoverage() {
+          if (!CAMPAIGN) return;
+          const card = document.getElementById("coverage-card");
+          const maximum = Math.max(1, ...GENERATORS.map((s) => s.family_count));
+          card.hidden = false;
+          card.innerHTML =
+            '<div class="card-head"><h2>Generator coverage</h2><span class="filter-count">' +
+            esc(DATA.family_count) +
+            " structure families across " +
+            GENERATORS.length +
+            " runs</span></div>" +
+            '<div class="coverage-grid">' +
+            '<span class="generator-heading muted">Generator · method</span>' +
+            '<div class="bar-legend"><span><i class="exclusive"></i>Exclusive</span><span><i class="shared"></i>Shared</span></div>' +
+            '<span class="count muted">Total</span><span class="count muted">Exclusive</span>' +
+            GENERATORS.map(function (s) {
+              const exclusive = s.unique_families;
+              const shared = s.family_count - exclusive;
+              return (
+                '<div class="generator-label"><strong>' +
+                esc(generatorLabel(s)) +
+                "</strong>" +
+                (s.seed == null ? "" : '<span class="muted"> · seed ' + esc(s.seed) + "</span>") +
+                "</div>" +
+                '<div class="coverage-bar" aria-hidden="true">' +
+                '<span class="exclusive" style="width:' +
+                (100 * exclusive) / maximum +
+                '%"></span>' +
+                '<span class="shared" style="width:' +
+                (100 * shared) / maximum +
+                '%"></span></div>' +
+                '<strong class="count">' +
+                esc(s.family_count) +
+                '</strong><span class="count">' +
+                esc(exclusive) +
+                "</span>"
+              );
+            }).join("") +
+            '</div><p class="subtitle" style="margin-top:10px">Each run counts a family once, even if it supplied several members. ' +
+            "Exclusive families appeared in just one of these runs. Geometry matching is approximate.</p>";
+        }
+
+        // --- Render 4: Candidate Table & Filters ---
+        function initTableCard() {
+          const card = document.getElementById("table-card");
+          if (!CANDIDATES.length) {
+            card.hidden = true;
+            return;
+          }
+
+          const formulas = Array.from(
+            new Set(
+              CANDIDATES.map(function (c) {
+                return c.formula;
+              }),
+            ),
+          ).sort();
+
+          card.innerHTML =
+            '<div class="card-head">' +
+            (CAMPAIGN ? "<h2>Family representatives</h2>" : "<h2>Candidates</h2>") +
+            '<span class="filter-count" id="filter-count"></span>' +
+            "</div>" +
+            '<div class="filter-bar">' +
+            '<input type="search" class="filter-input" id="filter-search" placeholder="Filter by ID, formula, element, label\u2026" aria-label="Filter candidates">' +
+            (formulas.length > 1
+              ? '<select class="filter-select" id="filter-formula" aria-label="Filter by composition"><option value="ALL">All formulas (' +
+                formulas.length +
+                ")</option>" +
+                formulas
+                  .map(function (f) {
+                    return '<option value="' + esc(f) + '">' + fmtFormulaHtml(f) + "</option>";
+                  })
+                  .join("") +
+                "</select>"
+              : "") +
+            (CAMPAIGN
+              ? '<select class="filter-select" id="filter-generator" aria-label="Filter families by any contributing generator">' +
+                '<option value="ALL">All generators</option>' +
+                GENERATORS.map(
+                  (s) =>
+                    '<option value="' +
+                    esc(s.source_index) +
+                    '">' +
+                    esc(generatorLabel(s)) +
+                    "</option>",
+                ).join("") +
+                "</select>"
+              : "") +
+            (DATA.family_count && !CAMPAIGN
+              ? '<label><input type="checkbox" id="representatives"> Search representatives</label>'
+              : "") +
+            (DATA.comparison
+              ? '<select class="filter-select" id="filter-mp" aria-label="Filter by reference comparison">' +
+                '<option value="ALL">All reference checks</option>' +
+                '<option value="SHORT">Unmatched ≤ ' +
+                esc(DATA.comparison.threshold_mev_per_atom) +
+                ' meV/atom</option><option value="MATCH">Any MP match</option><option value="CLOSE">Close MP match</option>' +
+                (DATA.comparison.cross_count
+                  ? '<option value="CROSS">Checked by both models</option>' +
+                    (DATA.comparison.secondary
+                      ? '<option value="SECONDARY">Lowest checked per formula · ' +
+                        esc(DATA.comparison.secondary) +
+                        "</option>"
+                      : "") +
+                    '<option value="DISAGREE">Models differ by &gt; ' +
+                    esc(DATA.comparison.threshold_mev_per_atom) +
+                    " meV/atom</option>"
+                  : "") +
+                "</select>"
+              : "") +
+            (activeHull
+              ? '<select class="filter-select" id="filter-stability" aria-label="Filter by hull stability">' +
+                '<option value="ALL">All stabilities</option>' +
+                '<option value="HULL">On selected hull only</option>' +
+                '<option value="50">\u2264 50 meV/atom</option>' +
+                '<option value="100">\u2264 100 meV/atom</option>' +
+                "</select>"
+              : "") +
+            (ELEMENTS.length > 1
+              ? '<div class="el-legend" id="filter-els" role="group" aria-label="Require elements"></div>'
+              : "") +
+            '<button type="button" class="btn" id="filter-reset">Reset</button>' +
+            "</div>" +
+            (CAMPAIGN
+              ? '<p class="subtitle" style="margin-bottom:8px">The common scoring model chose one structure per family. The generator filter includes every family that run contributed to.</p>'
+              : "") +
+            '<div class="table-wrap" id="table-wrap"></div>';
+
+          document.getElementById("filter-search").addEventListener("input", function (e) {
+            state.search = e.target.value;
+            renderTableBody();
+          });
+          const ff = document.getElementById("filter-formula");
+          if (ff) {
+            ff.addEventListener("change", function (e) {
+              state.formulaFilter = e.target.value;
+              renderTableBody();
+            });
+          }
+          const reps = document.getElementById("representatives");
+          if (reps)
+            reps.onchange = () => {
+              state.representatives = reps.checked;
+              renderTableBody();
+            };
+          const generator = document.getElementById("filter-generator");
+          if (generator)
+            generator.onchange = () => {
+              state.generatorFilter = generator.value;
+              renderTableBody();
+            };
+          const mp = document.getElementById("filter-mp");
+          if (mp)
+            mp.onchange = () => {
+              state.referenceFilter = mp.value;
+              renderTableBody();
+            };
+          const fs = document.getElementById("filter-stability");
+          if (fs) {
+            fs.addEventListener("change", function (e) {
+              state.stabilityFilter = e.target.value;
+              renderTableBody();
+            });
+          }
+          document.getElementById("filter-reset").addEventListener("click", function () {
+            state.search = "";
+            state.formulaFilter = "ALL";
+            state.generatorFilter = "ALL";
+            if (generator) generator.value = "ALL";
+            state.stabilityFilter = "ALL";
+            state.referenceFilter = "ALL";
+            state.representatives = false;
+            if (mp) mp.value = "ALL";
+            if (reps) reps.checked = false;
+            state.reqElements.clear();
+            document.getElementById("filter-search").value = "";
+            if (ff) ff.value = "ALL";
+            if (fs) fs.value = "ALL";
+            renderElementFilterChips();
+            renderTableBody();
+          });
+
+          renderElementFilterChips();
+          renderTableBody();
+        }
+
+        function renderElementFilterChips() {
+          const elBox = document.getElementById("filter-els");
+          if (!elBox) return;
+          elBox.innerHTML = ELEMENTS.map(function (el) {
+            const on = state.reqElements.has(el);
+            return (
+              '<button type="button" class="el-chip" data-fel="' +
+              esc(el) +
+              '" aria-pressed="' +
+              String(on) +
+              '">' +
+              '<span class="el-dot" style="background:' +
+              esc(elColor(el)) +
+              '"></span>' +
+              esc(el) +
+              "</button>"
+            );
+          }).join("");
+          elBox.querySelectorAll("[data-fel]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              const el = btn.dataset.fel;
+              if (state.reqElements.has(el)) state.reqElements.delete(el);
+              else state.reqElements.add(el);
+              renderElementFilterChips();
+              renderTableBody();
+            });
+          });
+        }
+
+        function getTableColumns() {
+          const cols = [
+            { key: "id", label: CAMPAIGN ? "Family" : "ID", num: false },
+            { key: "formula", label: "Formula", num: false },
+          ];
+          if (CAMPAIGN)
+            cols.push(
+              { key: "generator_runs", label: "Contributing runs", num: false },
+              { key: "family_size", label: "Members", num: true },
+            );
+          else if (DATA.family_count)
+            cols.push(
+              { key: "space_group", label: "Space group", num: false },
+              { key: "family_id", label: "Family", num: true },
+            );
+          if (activeHull)
+            cols.push({ key: "gap", label: "Above " + hullName() + " (meV/atom)", num: true });
+          if (DATA.comparison)
+            cols.push(
+              { key: "match_ids", label: "MP match", num: false },
+              { key: "active_fixed", label: "vs fixed MP (meV/atom)", num: true },
+            );
+          if (DATA.comparison && DATA.comparison.secondary)
+            cols.push({
+              key: "cross_rank",
+              label: DATA.comparison.secondary + " rank (checked)",
+              num: true,
+            });
+          if (DATA.comparison && DATA.comparison.cross_count)
+            cols.push({ key: "model_difference", label: "Model difference (meV/atom)", num: true });
+          if (CAPS.has_labels)
+            cols.push({ key: "label", label: CAMPAIGN ? "Shown member" : "Label", num: false });
+          cols.push({ key: "n_atoms", label: "Atoms", num: true });
+          if (CAPS.has_energy) cols.push({ key: "active_energy", label: "E (eV/atom)", num: true });
+          if (CAPS.has_formation && activeHull?.key !== "secondary")
+            cols.push({ key: "formation_ev_per_atom", label: "Sampled ΔHf (eV/atom)", num: true });
+          if (!activeHull && CAPS.has_energy && !CAPS.multi_composition)
+            cols.push({ key: "rel_energy_mev", label: "ΔE (meV/atom)", num: true });
+          cols.push({ key: "vol_per_atom", label: "Vol/at (\u00c5\u00b3)", num: true });
+          cols.push({ key: "min_dist", label: "Min d (\u00c5)", num: true });
+          cols.push({ key: "avg_cn", label: "Avg CN", num: true });
+          if (!CAPS.has_energy) cols.push({ key: "density", label: "Density", num: true });
+          if (CAPS.has_forces) cols.push({ key: "fmax_ev_per_ang", label: "Fmax", num: true });
+          if (CAPS.has_attempts) cols.push({ key: "operator", label: "Origin", num: false });
+          return cols;
+        }
+
+        function renderTableBody() {
+          const wrap = document.getElementById("table-wrap");
+          const countEl = document.getElementById("filter-count");
+          if (!wrap) return;
+          const rows = getFilteredCandidates();
+          const cols = getTableColumns();
+
+          if (countEl) {
+            countEl.textContent = "Showing " + rows.length + " of " + CANDIDATES.length;
+          }
+
+          const headHtml = cols
+            .map(function (col) {
+              const active = state.sortCol === col.key;
+              const ariaSort = active
+                ? state.sortDir === "asc"
+                  ? "ascending"
+                  : "descending"
+                : "none";
+              const ind = active ? (state.sortDir === "asc" ? "\u25b2" : "\u25bc") : "";
+              return (
+                '<th class="' +
+                (col.num ? "num" : "") +
+                '" data-sort="' +
+                esc(col.key) +
+                '" aria-sort="' +
+                ariaSort +
+                '" tabindex="0">' +
+                esc(col.label) +
+                '<span class="sort-ind">' +
+                ind +
+                "</span></th>"
+              );
+            })
+            .join("");
+
+          const bodyHtml = rows.length
+            ? rows
+                .map(function (c) {
+                  const isSel = c.idx === state.selectedIdx;
+                  const cells = cols
+                    .map(function (col) {
+                      if (col.key === "cross_rank")
+                        return '<td class="num">' + esc(c.cross_rank ?? "—") + "</td>";
+                      if (["active_fixed", "model_difference"].includes(col.key))
+                        return (
+                          '<td class="num">' +
+                          (c[col.key] == null ? "—" : fmtNum(c[col.key], 2)) +
+                          "</td>"
+                        );
+                      if (["match_ids", "space_group", "family_id"].includes(col.key))
+                        return "<td>" + esc(c[col.key] || "—") + "</td>";
+                      if (col.key === "id")
+                        return '<td style="font-family:var(--font-mono)">#' + esc(c.id) + "</td>";
+                      if (col.key === "generator_runs")
+                        return "<td>" + esc(c.generator_runs) + "</td>";
+                      if (col.key === "family_size")
+                        return '<td class="num">' + esc(c.family_size) + "</td>";
+                      if (col.key === "formula")
+                        return "<td><strong>" + fmtFormulaHtml(c.formula) + "</strong></td>";
+                      if (col.key === "label") return "<td>" + esc(c.label || "\u2014") + "</td>";
+                      if (col.key === "n_atoms")
+                        return '<td class="num">' + esc(c.n_atoms) + "</td>";
+                      if (col.key === "active_energy")
+                        return '<td class="num">' + esc(fmtNum(c.active_energy, 4)) + "</td>";
+                      if (col.key === "formation_ev_per_atom")
+                        return (
+                          '<td class="num">' + esc(fmtNum(c.formation_ev_per_atom, 4)) + "</td>"
+                        );
+                      if (col.key === "gap") {
+                        if (c.gap == null) return '<td class="num">\u2014</td>';
+                        const mev = c.gap;
+                        const cls = onHull(c) ? "on" : mev <= 50 ? "near" : "high";
+                        return (
+                          '<td class="num"><span class="hull-dot ' +
+                          cls +
+                          '"></span>' +
+                          esc(fmtGap(mev)) +
+                          "</td>"
+                        );
+                      }
+                      if (col.key === "rel_energy_mev")
+                        return '<td class="num">' + esc(fmtNum(c.rel_energy_mev, 1)) + "</td>";
+                      if (col.key === "vol_per_atom")
+                        return (
+                          '<td class="num">' + esc(fmtNum(c.lattice.vol_per_atom, 2)) + "</td>"
+                        );
+                      if (col.key === "min_dist")
+                        return '<td class="num">' + esc(fmtNum(c.min_dist, 3)) + "</td>";
+                      if (col.key === "avg_cn")
+                        return '<td class="num">' + esc(fmtNum(c.avg_cn, 1)) + "</td>";
+                      if (col.key === "density")
+                        return '<td class="num">' + esc(fmtNum(c.lattice.density, 2)) + "</td>";
+                      if (col.key === "fmax_ev_per_ang")
+                        return '<td class="num">' + esc(fmtNum(c.fmax_ev_per_ang, 4)) + "</td>";
+                      if (col.key === "operator") {
+                        const op = c.attempt ? c.attempt.operator : "\u2014";
+                        const gen =
+                          c.attempt &&
+                          c.attempt.generation !== null &&
+                          c.attempt.generation !== undefined
+                            ? " g" + c.attempt.generation
+                            : "";
+                        return "<td>" + esc(op + gen) + "</td>";
+                      }
+                      return "<td>\u2014</td>";
+                    })
+                    .join("");
+                  return (
+                    '<tr data-cidx="' +
+                    c.idx +
+                    '" class="' +
+                    (isSel ? "selected" : "") +
+                    '" aria-selected="' +
+                    String(isSel) +
+                    '" tabindex="0">' +
+                    cells +
+                    "</tr>"
+                  );
+                })
+                .join("")
+            : '<tr><td colspan="' +
+              cols.length +
+              '" class="empty-state">No candidates match the current filters.</td></tr>';
+
+          wrap.innerHTML =
+            '<table class="cand-table"><thead><tr>' +
+            headHtml +
+            "</tr></thead><tbody>" +
+            bodyHtml +
+            "</tbody></table>";
+
+          wrap.querySelectorAll("thead th[data-sort]").forEach(function (th) {
+            const triggerSort = function () {
+              const k = th.dataset.sort;
+              if (state.sortCol === k) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+              else {
+                state.sortCol = k;
+                state.sortDir = "asc";
+              }
+              renderTableBody();
+            };
+            th.addEventListener("click", triggerSort);
+            th.addEventListener("keydown", function (e) {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                triggerSort();
+              }
+            });
+          });
+
+          wrap.querySelectorAll("tbody tr[data-cidx]").forEach(function (tr) {
+            tr.addEventListener("click", function () {
+              const idx = parseInt(tr.dataset.cidx, 10);
+              if (Number.isFinite(idx)) selectCandidate(idx);
+            });
+            tr.addEventListener("keydown", function (e) {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                tr.click();
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                const next = tr.nextElementSibling;
+                if (next && next.dataset.cidx) {
+                  next.focus();
+                  next.click();
+                }
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                const prev = tr.previousElementSibling;
+                if (prev && prev.dataset.cidx) {
+                  prev.focus();
+                  prev.click();
+                }
+              }
+            });
+          });
+        }
+
+        function updateTableSelection() {
+          document.querySelectorAll("table.cand-table tbody tr[data-cidx]").forEach(function (tr) {
+            const on = parseInt(tr.dataset.cidx, 10) === state.selectedIdx;
+            tr.classList.toggle("selected", on);
+            tr.setAttribute("aria-selected", String(on));
+          });
+        }
+
+        // --- Render 5: Search Attempts & Run Diagnostics ---
+        function renderDiagnostics() {
+          const card = document.getElementById("diag-card");
+          const att = DATA.attempts_summary;
+          const hasMeta = Boolean(
+            RUN.model ||
+            RUN.evaluations ||
+            RUN.elapsed_seconds ||
+            Object.keys(RUN.options || {}).length,
+          );
+          if (!att && !hasMeta) {
+            card.hidden = true;
+            return;
+          }
+          card.hidden = false;
+
+          const statusColors = {
+            converged: "var(--teal-bright)",
+            duplicate: "var(--accent)",
+            unconverged: "var(--amber-bright)",
+            failed: "var(--danger)",
+          };
+
+          const blocks = [];
+          if (att) {
+            const countBar = att.by_status
+              .map(function (s) {
+                return (
+                  '<div style="flex:' +
+                  Math.max(1, s.count) +
+                  ";background:" +
+                  (statusColors[s.name] || "var(--text-soft)") +
+                  '"></div>'
+                );
+              })
+              .join("");
+            const countLeg = att.by_status
+              .map(function (s) {
+                const pct = att.total_attempts
+                  ? ((100 * s.count) / att.total_attempts).toFixed(1)
+                  : "0";
+                return (
+                  '<span><i class="lg-dot" style="background:' +
+                  (statusColors[s.name] || "var(--text-soft)") +
+                  '"></i>' +
+                  esc(s.name) +
+                  ": " +
+                  esc(s.count) +
+                  " (" +
+                  pct +
+                  "%)</span>"
+                );
+              })
+              .join("");
+
+            const evalBar =
+              att.total_evaluations > 0
+                ? '<div class="section-sub" style="margin-top:8px">Model evaluations (' +
+                  esc(att.total_evaluations.toLocaleString()) +
+                  ")</div>" +
+                  '<div class="bar-stack">' +
+                  att.by_status
+                    .map(function (s) {
+                      return s.evaluations > 0
+                        ? '<div style="flex:' +
+                            s.evaluations +
+                            ";background:" +
+                            (statusColors[s.name] || "var(--text-soft)") +
+                            '"></div>'
+                        : "";
+                    })
+                    .join("") +
+                  "</div>" +
+                  '<div class="bar-legend">' +
+                  att.by_status
+                    .map(function (s) {
+                      const pct = ((100 * s.evaluations) / att.total_evaluations).toFixed(1);
+                      return "<span>" + esc(s.name) + " " + pct + "%</span>";
+                    })
+                    .join("") +
+                  "</div>"
+                : "";
+
+            blocks.push(
+              '<div class="diag-block">' +
+                "<h3>Attempt Outcomes (" +
+                esc(att.total_attempts) +
+                " trials \u00b7 " +
+                esc(att.source_name) +
+                ")</h3>" +
+                '<div class="bar-stack">' +
+                countBar +
+                "</div>" +
+                '<div class="bar-legend">' +
+                countLeg +
+                "</div>" +
+                evalBar +
+                "</div>",
+            );
+
+            if (att.by_operator && att.by_operator.length) {
+              const opRows = att.by_operator
+                .map(function (o) {
+                  return (
+                    "<tr><td>" +
+                    esc(o.name) +
+                    '</td><td class="num">' +
+                    esc(o.count) +
+                    '</td><td class="num">' +
+                    esc(o.evaluations.toLocaleString()) +
+                    "</td></tr>"
+                  );
+                })
+                .join("");
+              blocks.push(
+                '<div class="diag-block">' +
+                  "<h3>Proposal Operators</h3>" +
+                  '<table class="mini-table"><thead><tr><th>Operator</th><th class="num">Trials</th><th class="num">Evals</th></tr></thead><tbody>' +
+                  opRows +
+                  "</tbody></table>" +
+                  "</div>",
+              );
+            }
+          }
+
+          if (hasMeta) {
+            const kv = [];
+            if (RUN.model) kv.push([CAMPAIGN ? "Common scoring model" : "Model", RUN.model]);
+            if (RUN.weights_sha256)
+              kv.push(["Weights SHA", RUN.weights_sha256.slice(0, 14) + "\u2026"]);
+            if (RUN.evaluations !== null && RUN.evaluations !== undefined)
+              kv.push(["Evaluations", RUN.evaluations.toLocaleString()]);
+            if (RUN.elapsed_seconds !== null && RUN.elapsed_seconds !== undefined)
+              kv.push(["Elapsed", fmtDuration(RUN.elapsed_seconds)]);
+            if (RUN.planned_compositions)
+              kv.push(["Planned sizes", String(RUN.planned_compositions)]);
+            Object.keys(RUN.options || {}).forEach(function (k) {
+              kv.push([k, String(RUN.options[k])]);
+            });
+            blocks.push(
+              '<div class="diag-block">' +
+                "<h3>Run Metadata</h3>" +
+                '<dl class="kv-list">' +
+                kv
+                  .map(function (r) {
+                    return "<dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd>";
+                  })
+                  .join("") +
+                "</dl>" +
+                "</div>",
+            );
+          }
+
+          card.innerHTML =
+            '<div class="card-head"><h2>Search Diagnostics &amp; Provenance</h2></div><div class="diag-grid">' +
+            blocks.join("") +
+            "</div>";
+        }
+
+        // --- Bootstrap ---
+        renderHeader();
+        initViewerCard();
+        renderPlot();
+        renderCoverage();
+        initTableCard();
+        renderDiagnostics();
+      })();
+    </script>
+  </body>
+</html>

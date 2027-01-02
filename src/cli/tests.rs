@@ -321,9 +321,16 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
         "ts",
         "scheme",
         "path-orbitals",
+        "download-model",
         "simulate",
+        "crystal-search",
     ] {
-        if cfg!(feature = "mlip") && matches!(name, "ts" | "simulate") {
+        if cfg!(feature = "mlip")
+            && matches!(
+                name,
+                "ts" | "download-model" | "simulate" | "crystal-search"
+            )
+        {
             continue;
         }
         assert!(
@@ -344,6 +351,379 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
             assert_eq!(code, USAGE);
             assert!(out.is_empty());
         }
+    }
+}
+
+#[test]
+fn download_model_accepts_only_the_explicit_pet_request_in_mlip_builds() {
+    let command = parsed(&["download-model", "pet-oam-l"]);
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
+    assert_eq!(command.unwrap(), Command::DownloadModel);
+    #[cfg(not(any(feature = "xtb", feature = "mlip")))]
+    assert!(command.is_err());
+    for args in [
+        &["download-model"][..],
+        &["download-model", "mace-mp-0b3"],
+        &["download-model", "https://example.org/model.ckpt"],
+        &["download-model", "pet-oam-l", "file.ckpt"],
+        &["download-model", "pet-oam-l", "--force"],
+    ] {
+        assert!(parsed(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
+fn only_pet_calculations_get_the_adaptive_cli_budget() {
+    for (args, expected) in [
+        (
+            &[
+                "simulate",
+                "si.extxyz",
+                "--model",
+                "pet-oam-l",
+                "--task",
+                "gradient",
+            ][..],
+            true,
+        ),
+        (
+            &[
+                "crystal-search",
+                "--formula",
+                "Au",
+                "--also-model",
+                "pet-oam-l",
+                "--out",
+                "a",
+            ],
+            true,
+        ),
+        (
+            &[
+                "crystal-search",
+                "--formula",
+                "Au",
+                "--model",
+                "pet-oam-l",
+                "--out",
+                "b",
+            ],
+            true,
+        ),
+        (
+            &["crystal-search", "--formula", "Au", "--out", "pet-oam-l"],
+            false,
+        ),
+        (&["download-model", "pet-oam-l"], false),
+        (&["help", "simulate"], false),
+    ] {
+        assert_eq!(super::Parsed(parsed(args).unwrap()).uses_pet(), expected);
+    }
+}
+
+#[test]
+fn crystal_search_parses_fixed_and_binary_budgets() {
+    use reshiki_xtb_worker::protocol::MlipDevice;
+
+    let fixed = parsed(&["crystal-search", "--formula", "NaCl", "--out", "salt"]).unwrap();
+    assert_eq!(
+        fixed,
+        Command::CrystalSearch(args::CrystalSearch {
+            formula: Some("NaCl".into()),
+            elements: None,
+            formula_units: vec![1],
+            max_atoms: 4,
+            model: "orb-v3-conservative-20-omat",
+            also_model: None,
+            device: MlipDevice::Auto,
+            workers: None,
+            population: 12,
+            max_relaxations_per_size: 48,
+            steps: 300,
+            seed: 42,
+            random_only: false,
+            explore: false,
+            space_groups: false,
+            live: false,
+            budget: None,
+            grow_to: None,
+            restack: false,
+            output: "salt".into(),
+        })
+    );
+    let Command::CrystalSearch(si) = parsed(&[
+        "crystal-search",
+        "--formula",
+        "Si",
+        "--formula-units",
+        "2,4,8",
+        "--device",
+        "gpu",
+        "--workers",
+        "2",
+        "--model",
+        "mace-mp-0b3",
+        "--also-model",
+        "orb-v3-conservative-20-omat",
+        "--explore",
+        "--space-groups",
+        "--live",
+        "--grow-to",
+        "128",
+        "--restack",
+        "--budget",
+        "36",
+        "--out",
+        "si",
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(si.formula_units, [2, 4, 8]);
+    assert_eq!(si.workers, Some(2));
+    assert!(si.explore && si.live);
+    assert_eq!(si.budget, Some(36));
+    assert_eq!(si.grow_to, Some(128));
+    assert!(si.restack);
+    assert!(si.space_groups);
+    assert_eq!(si.model, "mace-mp-0b3");
+    assert_eq!(si.also_model, Some("orb-v3-conservative-20-omat"));
+
+    let Command::CrystalSearch(binary) = parsed(&[
+        "crystal-search",
+        "--elements",
+        "Na,Cl",
+        "--max-atoms",
+        "12",
+        "--model",
+        "orb-v3-conservative-20-omat",
+        "--device",
+        "cpu",
+        "--workers",
+        "8",
+        "--population",
+        "256",
+        "--max-relaxations-per-size",
+        "1",
+        "--steps",
+        "2000",
+        "--random-only",
+        "--seed",
+        "0",
+        "--out",
+        "na-cl",
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(binary.formula, None);
+    assert_eq!(binary.elements.as_deref(), Some("Na,Cl"));
+    assert_eq!(binary.max_atoms, 12);
+    assert_eq!(binary.device, MlipDevice::Cpu);
+    assert_eq!(binary.workers, Some(8));
+    assert_eq!(binary.population, 256);
+    assert_eq!(binary.max_relaxations_per_size, 1);
+    assert_eq!(binary.steps, 2000);
+    assert_eq!(binary.seed, 0);
+    assert!(binary.random_only);
+    assert_eq!(binary.output, PathBuf::from("na-cl"));
+}
+
+#[test]
+fn crystal_search_parses_space_groups_and_secondary_models() {
+    let base = &["crystal-search", "--formula", "Si", "--out", "run"][..];
+    let Command::CrystalSearch(search) = parsed(
+        &[
+            base,
+            &[
+                "--space-groups",
+                "--device",
+                "cpu",
+                "--also-model",
+                "mace-mp-0b3",
+            ],
+        ]
+        .concat(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(search.explore && search.space_groups);
+    assert_eq!(search.model, "orb-v3-conservative-20-omat");
+    assert_eq!(search.also_model, Some("mace-mp-0b3"));
+    for flags in [
+        &["--space-groups", "--random-only"][..],
+        &["--model", "mace-mp-0b3", "--also-model", "mace-mp-0b3"],
+    ] {
+        assert!(parsed(&[base, flags].concat()).is_err(), "{flags:?}");
+    }
+}
+
+#[test]
+fn crystal_search_accepts_pet_as_primary_or_secondary() {
+    let base = &["crystal-search", "--formula", "Si", "--out", "run"][..];
+    for (primary, secondary) in [
+        ("pet-oam-l", "orb-v3-conservative-20-omat"),
+        ("orb-v3-conservative-20-omat", "pet-oam-l"),
+        ("mace-mp-0b3", "pet-oam-l"),
+    ] {
+        let args = [base, &["--model", primary, "--also-model", secondary]].concat();
+        let Command::CrystalSearch(search) = parsed(&args).unwrap() else {
+            panic!()
+        };
+        assert_eq!(search.model, primary);
+        assert_eq!(search.also_model, Some(secondary));
+    }
+    let repeated = [base, &["--model", "pet-oam-l", "--also-model", "pet-oam-l"]].concat();
+    assert!(parsed(&repeated).unwrap_err().contains("--also-model"));
+}
+
+#[test]
+fn crystal_search_restack_requires_growth_which_enables_exploration() {
+    let base = &["crystal-search", "--formula", "AuPdO2", "--out", "run"][..];
+    for flags in [
+        &["--restack"][..],
+        &["--explore", "--restack"],
+        &["--grow-to", "16", "--restack", "--random-only"],
+    ] {
+        assert!(parsed(&[base, flags].concat()).is_err(), "{flags:?}");
+    }
+    let Command::CrystalSearch(growth) = parsed(&[base, &["--grow-to", "16"]].concat()).unwrap()
+    else {
+        panic!()
+    };
+    assert!(growth.explore && !growth.restack);
+    let Command::CrystalSearch(search) =
+        parsed(&[base, &["--grow-to", "16", "--restack"]].concat()).unwrap()
+    else {
+        panic!()
+    };
+    assert!(search.restack && search.explore);
+    assert_eq!(search.grow_to, Some(16));
+}
+
+#[test]
+fn crystal_search_rejects_ambiguous_modes_and_invalid_budgets() {
+    for args in [
+        &["--out", "run"][..],
+        &["--formula", "Si"],
+        &["--formula", "Si", "--out", "-"],
+        &["--formula", "Si", "--elements", "Na,Cl", "--out", "run"],
+        &["--formula", "Si", "--max-atoms", "4", "--out", "run"],
+        &[
+            "--elements",
+            "Na,Cl",
+            "--formula-units",
+            "1",
+            "--out",
+            "run",
+        ],
+        &["--elements", "Na,Cl", "--max-atoms", "13", "--out", "run"],
+        &["--elements", "Na,Cl", "--max-atoms", "1", "--out", "run"],
+        &["--formula", "Si", "--out", "run", "extra"],
+        &[
+            "--formula",
+            "Si",
+            "--out",
+            "run",
+            "--random-only",
+            "--explore",
+        ],
+        &[
+            "--formula",
+            "Si",
+            "--out",
+            "run",
+            "--model",
+            "mace-mp-0b3",
+            "--device",
+            "cpu",
+        ],
+    ] {
+        assert!(
+            parsed(&[&["crystal-search"], args].concat()).is_err(),
+            "{args:?}"
+        );
+    }
+    for (flag, bad) in [
+        ("--formula-units", "-2"),
+        ("--formula-units", "1,"),
+        ("--steps", "0"),
+        ("--steps", "2001"),
+        ("--population", "1"),
+        ("--population", "257"),
+        ("--workers", "0"),
+        ("--workers", "9"),
+        ("--workers", "1.5"),
+        ("--max-relaxations-per-size", "0"),
+        ("--budget", "0"),
+        ("--grow-to", "257"),
+        ("--max-relaxations-per-size", "10001"),
+        ("--seed", "-1"),
+        ("--model", "orbmol-v2"),
+        ("--also-model", "orbmol-v2"),
+        ("--also-model", "orb-v3-conservative-20-omat"),
+        ("--device", "unknown"),
+    ] {
+        let message = parsed(&[
+            "crystal-search",
+            "--formula",
+            "Si",
+            "--out",
+            "run",
+            flag,
+            bad,
+        ])
+        .unwrap_err();
+        assert!(message.contains(flag), "{flag} {bad}: {message}");
+    }
+}
+
+#[cfg(not(any(feature = "xtb", feature = "mlip")))]
+#[tokio::test]
+async fn crystal_search_without_mlip_reports_unavailability() {
+    let (code, out, err) = call(&["crystal-search", "--formula", "Si", "--out", "si"]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert!(err.contains("MLIP support"), "{err}");
+}
+
+#[cfg(any(feature = "xtb", feature = "mlip"))]
+#[tokio::test]
+async fn crystal_search_rejects_invalid_compositions_before_creating_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("run");
+    for input in [
+        &["--formula", "Xx"][..],
+        &["--formula", "Si", "--budget", "49"],
+        &[
+            "--formula",
+            "Si",
+            "--formula-units",
+            "1,2",
+            "--budget",
+            "23",
+        ],
+        &["--formula", "Si", "--formula-units", "0"],
+        &["--formula", "NaCl", "--formula-units", "129"],
+        &["--formula", "Al2O3", "--grow-to", "4"],
+        &["--formula", "Si", "--formula-units", "2,2"],
+        &["--elements", "Na,Na"],
+        &["--elements", "Na,Cl,K,Br"],
+        &["--elements", "Na,Cl,K", "--max-atoms", "2"],
+        &["--elements", "Na,Cl,Na"],
+    ] {
+        let mut tokens = vec![
+            OsString::from("crystal-search"),
+            "--out".into(),
+            output.clone().into_os_string(),
+        ];
+        tokens.extend(input.iter().map(OsString::from));
+        let (code, out, err) = call_os(tokens).await;
+        assert_eq!(code, USAGE, "{input:?}: {err}");
+        assert!(out.is_empty());
+        assert!(!output.exists());
     }
 }
 
@@ -4294,8 +4674,18 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     ),
     #[cfg(any(feature = "xtb", feature = "mlip"))]
     (
+        "download-model",
+        include_str!("../../tests/fixtures/cli-help/download-model.txt"),
+    ),
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
+    (
         "simulate",
         include_str!("../../tests/fixtures/cli-help/simulate.txt"),
+    ),
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
+    (
+        "crystal-search",
+        include_str!("../../tests/fixtures/cli-help/crystal-search.txt"),
     ),
     #[cfg(any(feature = "xtb", feature = "mlip"))]
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),

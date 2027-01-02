@@ -1,0 +1,79 @@
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli crystal-search
+    (--formula FORMULA [--formula-units N,...] | --elements A,B[,C] [--max-atoms N])
+    [--model MODEL] [--also-model MODEL] [--device auto|cpu|gpu] [--workers N]
+    [--population N] [--max-relaxations-per-size N] [--steps N] [--seed N]
+    [--random-only | --explore] [--space-groups]
+    [--grow-to N [--restack]] [--budget N] [--live] --out DIR
+
+Install Orb-v3 OMat, MACE-MP-0b3 or PET-OAM-L. The search relaxes periodic
+cells and ranks converged candidates by predicted energy per atom within each
+composition. Each exact composition and atom count gets its own budget.
+Failed proposals and relaxations count toward that budget.
+
+The population size and remaining attempts limit how many workers can run at
+once. By default PET Metal fits up to 8 independent optimizers into a
+128-atom batch based on the largest cell. Each search in a two-model
+campaign selects its own default. Pass --workers 1 to run serially.
+
+For a fixed formula, choose the number of formula units per cell.
+  reshiki --cli crystal-search --formula Si --formula-units 2,4,8 --out si
+
+In larger cells, --restack uses part of the first generation to try new
+stacking arrangements. It keeps independent starts and the same budget.
+  reshiki --cli crystal-search --formula AuPdO2 --grow-to 16 --explore --restack --out au-pd-o2
+
+The native Rust engine reshiki-pet uses the local pet-oam-l-v0.1.1.ckpt file.
+Run reshiki --cli download-model pet-oam-l to install it from Hugging Face
+(about 772 MB) or set RESHIKI_PET_MODEL to its local path. Auto selects
+Metal on Apple Silicon and CPU elsewhere. Set RESHIKI_PET_DEVICE to cpu or
+metal (mps is an alias). An explicit --device cpu or --device gpu takes
+precedence. PET GPU calculations require Apple Silicon.
+PET can reuse exactly repeated sites in a periodic cell. Set
+RESHIKI_PET_SITE_REUSE=0 for a full-cell run. Single-frame energy and
+gradient results include network_sites, the number of centers evaluated.
+The PET CLI heap defaults to half the available memory, bounded to 2-8 GiB.
+RESHIKI_AGENT_HEAP_MB overrides it. Metal buffers have a separate device limit.
+
+With --also-model, install both selected models. Each search gets the full
+attempt budget. The secondary search uses Orb on CPU, MACE on Metal or PET
+on auto. Only primary-model energies enter the combined ranking and hull.
+  reshiki --cli crystal-search --formula AuPdO2 --model mace-mp-0b3 --also-model orb-v3-conservative-20-omat --out paired
+
+For a binary system, vary the ratio of two elements up to the atom limit.
+With a limit of 4, the default budget allows 14 × 48 = 672 relaxation attempts.
+  reshiki --cli crystal-search --elements Na,Cl --max-atoms 4 --out na-cl
+
+For a ternary system, the sweep also includes all three binary pairs.
+With a limit of 4, the default budget allows 34 × 48 = 1632 relaxation attempts.
+  reshiki --cli crystal-search --elements Li,Al,O --max-atoms 4 --out li-al-o
+
+The sampled convex hull is an MLIP estimate based on the phases found in this
+run. Missing phases and model errors can change which structures appear stable.
+
+Read the JSON summary on stdout or open result.json. Each search writes
+attempts.jsonl and extended XYZ files. With --also-model, find the two reports
+and optional live views under primary/ and secondary/. The top-level
+refinements.jsonl tracks secondary candidates through the final relaxation.
+
+Options:
+  --formula FORMULA            Search one composition, e.g. Si or NaCl. Limit each cell to 256 atoms.
+  --formula-units N,...        With --formula, try up to 16 distinct positive counts per cell (default 1).
+  --elements A,B[,C]           Search two or three elements including pure phases, e.g. Na,Cl or Li,Al,O.
+  --max-atoms N                Set the atom limit per cell to 2–12 for binary or 3–12 for ternary (default 4).
+  --model MODEL                Use orb-v3-conservative-20-omat (default), mace-mp-0b3 (Apple Silicon Metal) or pet-oam-l (native Rust).
+  --also-model MODEL           Search independently with a different model and relax its retained candidates again with --model.
+  --device DEVICE              Choose auto (default), cpu or gpu for the primary model. MACE requires Metal.
+  --workers N                  Use 1 to 8 parallel relaxation workers. PET Metal defaults to a shared batch sized for the largest cell. Other backends default to 1.
+  --population N               Population size from 2 to 256 (default 12).
+  --max-relaxations-per-size N Attempt 1 to 10000 relaxations per exact composition and atom count (default 48).
+  --steps N                    Maximum steps per relaxation from 1 to 2000 (default 300).
+  --seed N                     Unsigned 64-bit random seed (default 42).
+  --grow-to N                  Double the smallest cell per composition up to N atoms (maximum 256) and inherit structures. Enables --explore.
+  --restack                    With --grow-to, try half-turns and translations of a repeat or join compatible smaller cells.
+  --budget N                   Adaptively share N attempts across cells after one initial population each. The per-size cap still applies.
+  --live                       Write live.html for each search to watch and replay its rankings.
+  --space-groups               Sample space groups for some starting structures. Enables --explore. Relaxation is unconstrained.
+  --explore                    Mix in more lattice families and choose structurally diverse parents.
+  --random-only                Generate fresh random candidates throughout the search. Disable evolution.
+  --out DIR                    Write results to a new directory (required).

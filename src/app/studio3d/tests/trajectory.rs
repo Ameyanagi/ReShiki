@@ -548,3 +548,56 @@ fn animation_export_tracks_amplitude_and_samples_both_ends_of_long_paths() {
     assert_eq!(animation.frame_coords[0][0][0], 0.);
     assert_eq!(animation.frame_coords[59][0][0], 118.);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "PET-OAM-L checkpoint, RESHIKI_PET_QA_CELL (periodic XYZ) and RESHIKI_UI_QA_DIR"]
+async fn periodic_pet_render_md_in_studio() {
+    use super::super::{
+        InspectorPage,
+        compute::{ComputeTask, MlipModel, run_native_xtb_or_mlip},
+    };
+    use crate::app::workspace::layout_snapshots::snapshot;
+    use crate::appearance::MlipDevicePref;
+    use iced::advanced::renderer::Headless;
+    let path = std::env::var_os("RESHIKI_PET_QA_CELL").unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("RESHIKI_UI_QA_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = imported(&std::fs::read_to_string(path).unwrap());
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let size = iced::Size::new(1280., 860.);
+    for action in [
+        Action::SelectPage(InspectorPage::Compute),
+        Action::SetMlipModel(MlipModel::PetOamL),
+        Action::SetComputeTask(ComputeTask::MolecularDynamics),
+        Action::SetNativeDevice(MlipDevicePref::Auto),
+        Action::ToggleMlipModels,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    snapshot(&mut app, &mut renderer, size, &dir.join("pet-models.png"));
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.compute.mlip_model, MlipModel::PetOamL);
+    studio.compute.set_step_count("30".into());
+    studio.compute.md_timestep_input = "0.5".into();
+    let result = run_native_xtb_or_mlip(
+        &studio.structure,
+        &studio.compute,
+        &Default::default(),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.frames.len(), 31);
+    let backend = studio.compute.pet_config().unwrap().backend();
+    assert!(backend.starts_with("Rust · "));
+    assert!(result.executed_backend.contains(backend));
+    studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+    snapshot(&mut app, &mut renderer, size, &dir.join("pet-md.png"));
+}

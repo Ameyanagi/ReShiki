@@ -7,8 +7,12 @@ use super::{
 use crate::qcdata::{ANGSTROM_PER_BOHR, HARTREE_TO_EV};
 use reshiki_agent::ops::budget::Budgets;
 use reshiki_xtb_jobs::{
-    periodic::{CellOptOptions, FixedModel, MdJob, MdOptions, run_cell_opt, run_nvt_md_streaming},
+    periodic::{
+        CellOptOptions, FixedModel, MACE_WEIGHTS_SHA256, MdJob, MdOptions, PET_WEIGHTS_SHA256,
+        PetConfig, PetOptimizer, run_cell_opt, run_nvt_md_streaming,
+    },
     run::{Job, Properties, run_with_step_gradients},
+    search::Structure,
 };
 use reshiki_xtb_worker::{
     client::Cancel,
@@ -102,6 +106,31 @@ fn write_frame(
     Ok(())
 }
 
+#[cfg(any(feature = "mlip", feature = "xtb"))]
+pub(super) fn write_candidate(
+    out: &mut dyn Write,
+    c: &reshiki_xtb_jobs::search::Candidate,
+) -> std::io::Result<()> {
+    let structure = &c.structure;
+    let nuclei = structure
+        .numbers
+        .iter()
+        .map(|&z| (z, 0))
+        .collect::<Vec<_>>();
+    write_frame(
+        out,
+        &nuclei,
+        Snapshot {
+            step: c.id,
+            energy_ev: c.energy_ev_per_atom * nuclei.len() as f64,
+            cell: Some(structure.cell_ang),
+            positions: &structure.positions_ang,
+            forces: &[],
+            md: None,
+        },
+    )
+}
+
 fn forces(gradient: &[[f64; 3]]) -> Vec<[f64; 3]> {
     let scale = -HARTREE_TO_EV / ANGSTROM_PER_BOHR;
     gradient.iter().map(|row| row.map(|v| v * scale)).collect()
@@ -133,6 +162,76 @@ fn md_save_every(steps: usize, atoms: usize, stride: Option<usize>, err: &mut dy
     chosen
 }
 
+fn mace_model() -> Result<FixedModel, CliError> {
+    reshiki_mlip::mace_model_dir()
+        .map(FixedModel::MaceMetal)
+        .ok_or_else(|| {
+            CliError::Failed("Set RESHIKI_MACE_MODEL to the converted model directory".into())
+        })
+}
+
+pub(super) fn pet_config(device: MlipDevice) -> Result<PetConfig, CliError> {
+    PetConfig::from_env(match device {
+        MlipDevice::Auto => None,
+        MlipDevice::Cpu => Some(false),
+        MlipDevice::Gpu => Some(true),
+    })
+    .map_err(CliError::Failed)
+}
+
+fn batch_structures(mut text: &str) -> Result<Vec<Structure>, String> {
+    use crate::qcdata::{MAX_FRAMES, MAX_TRAJECTORY_ATOMS};
+    let mut structures = Vec::new();
+    let mut atoms = 0;
+    loop {
+        text = text.trim_start();
+        if text.is_empty() {
+            break;
+        }
+        let index = structures.len() + 1;
+        if index > MAX_FRAMES {
+            return Err(format!("--batch accepts at most {MAX_FRAMES} frames"));
+        }
+        // The single-frame reader enforces its atom limit and validates the
+        // comment and every atom row. The next frame may change species.
+        let crate::crystal::XyzTrajectory { nuclei, mut frames } =
+            crate::crystal::read_xyz_frame(text).map_err(|e| {
+                let detail = e.to_string();
+                let detail = detail.trim_start_matches("Trajectory frame 1: ");
+                format!("Batch frame {index}: {detail}")
+            })?;
+        let frame = frames
+            .pop()
+            .ok_or_else(|| format!("Batch frame {index}: missing XYZ frame"))?;
+        let cell_ang = frame.lattice.ok_or_else(|| {
+            format!("Batch frame {index}: --batch requires a periodic XYZ Lattice")
+        })?;
+        atoms += nuclei.len();
+        if atoms > MAX_TRAJECTORY_ATOMS {
+            return Err(format!(
+                "--batch accepts at most {MAX_TRAJECTORY_ATOMS} atom rows"
+            ));
+        }
+        // Advance exactly the count, comment and validated rows, including
+        // their original line endings. Reject any nonblank trailing content.
+        let bytes: usize = text
+            .split_inclusive('\n')
+            .take(2 + nuclei.len())
+            .map(str::len)
+            .sum();
+        text = &text[bytes..];
+        structures.push(Structure {
+            numbers: nuclei.into_iter().map(|(z, _)| z).collect(),
+            positions_ang: frame.positions,
+            cell_ang,
+        });
+    }
+    if structures.is_empty() {
+        return Err("--batch needs at least one XYZ frame".into());
+    }
+    Ok(structures)
+}
+
 pub(super) fn run(
     command: Simulate,
     out: &mut dyn Write,
@@ -155,6 +254,72 @@ pub(super) fn run(
         .map_err(CliError::Failed)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| CliError::Failed("XYZ input must be UTF-8".into()))?;
+    let mut summary = Map::from_iter([
+        ("task".into(), json!(command.task)),
+        ("model".into(), json!(command.model)),
+    ]);
+    if command.model != "pet-oam-l" {
+        summary.insert("threads".into(), json!(command.threads));
+    }
+    if command.batch {
+        let structures = batch_structures(text)
+            .map_err(|e| CliError::Failed(format!("{}: {e}", command.file.display())))?;
+        let started = Instant::now();
+        let cancel = Cancel::default();
+        let failed = |(index, e)| CliError::Failed(format!("Batch frame {index}: {e}"));
+        let (energies, engine, backend, sha) =
+            if matches!(command.model, "mace-mp-0b3" | "pet-oam-l") {
+                let (model, digest) = if command.model == "pet-oam-l" {
+                    (
+                        FixedModel::Pet(pet_config(command.device)?),
+                        PET_WEIGHTS_SHA256,
+                    )
+                } else {
+                    (mace_model()?, MACE_WEIGHTS_SHA256)
+                };
+                let energies = model.batch_energies(&structures, &cancel).map_err(failed)?;
+                (
+                    energies,
+                    model.engine(),
+                    model.backend().to_owned(),
+                    Some(digest.to_owned()),
+                )
+            } else {
+                let config = mlip_open(command.model, command.device).map_err(CliError::Failed)?;
+                let sha = config.weights_sha256.clone();
+                let exe = std::env::current_exe().map_err(|e| {
+                    CliError::Failed(format!("cannot locate worker executable: {e}"))
+                })?;
+                let batch = reshiki_xtb_jobs::periodic::orb_batch_energies(
+                    &exe,
+                    config,
+                    &structures,
+                    command.threads,
+                    &cancel,
+                )
+                .map_err(failed)?;
+                (batch.energies_ev, batch.engine, batch.backend, sha)
+            };
+        let results = structures.iter().zip(energies).map(|(frame, energy_ev)| {
+            json!({"atoms": frame.numbers.len(), "cell_ang": frame.cell_ang, "energy_ev": energy_ev})
+        }).collect::<Vec<_>>();
+        summary.extend([
+            ("batch".into(), json!(true)),
+            (
+                "engine".into(),
+                json!({"name": engine.name, "version": engine.version}),
+            ),
+            ("weights_sha256".into(), json!(sha)),
+            ("backend".into(), json!(backend)),
+            ("frames".into(), json!(results.len())),
+            ("results".into(), serde_json::Value::Array(results)),
+            (
+                "elapsed_seconds".into(),
+                json!(started.elapsed().as_secs_f64()),
+            ),
+        ]);
+        return writeln!(out, "{}", labelled(summary)).map_err(CliError::Stdout);
+    }
     let crate::crystal::XyzTrajectory { nuclei, frames } = crate::crystal::read_xyz_frame(text)
         .map_err(|e| CliError::Failed(format!("{}: {e}", command.file.display())))?;
     let first = frames
@@ -162,23 +327,35 @@ pub(super) fn run(
         .next()
         .ok_or_else(|| CliError::Failed("missing XYZ frame".into()))?;
     let cell = first.lattice;
-    let fixed_cell = match command.model {
-        "polymer-ff" => Some(FixedModel::Polymer),
-        "mace-mp-0b3" => Some(FixedModel::MaceMetal(
-            reshiki_mlip::mace_model_dir().ok_or_else(|| {
-                CliError::Failed("Set RESHIKI_MACE_MODEL to the converted model directory".into())
-            })?,
-        )),
+    let direct = match (command.model, cell) {
+        ("polymer-ff", Some(c)) => Some((FixedModel::Polymer, c)),
+        ("mace-mp-0b3", Some(c)) => Some((mace_model()?, c)),
+        ("pet-oam-l", Some(c)) => {
+            let mut config = pet_config(command.device)?;
+            if command.task == SimTask::Optimize {
+                config.optimizer = command.optimizer.resolve(nuclei.len());
+                if config.optimizer != PetOptimizer::Lbfgs
+                    && nuclei.len() > crate::qcdata::MAX_HESSIAN_ATOMS
+                {
+                    return Err(CliError::Failed(format!(
+                        "ANC-RFO requires at most {} atoms. Use --optimizer auto or lbfgs.",
+                        crate::qcdata::MAX_HESSIAN_ATOMS
+                    )));
+                }
+                summary.insert("optimizer".into(), json!(config.optimizer));
+            }
+            Some((FixedModel::Pet(config), c))
+        }
+        ("polymer-ff" | "mace-mp-0b3" | "pet-oam-l", None) => {
+            return Err(CliError::Failed(format!(
+                "{} requires a periodic XYZ Lattice",
+                command.model
+            )));
+        }
         _ => None,
-    }
-    .map(|model| {
-        cell.map(|c| (model, c)).ok_or_else(|| {
-            CliError::Failed(format!("{} requires a periodic XYZ Lattice", command.model))
-        })
-    })
-    .transpose()?;
+    };
     if cell.is_some()
-        && fixed_cell.is_none()
+        && direct.is_none()
         && !reshiki_mlip::find_catalog(command.model).is_some_and(|m| m.periodic_capable)
     {
         return Err(CliError::Failed(
@@ -195,7 +372,7 @@ pub(super) fn run(
             "frequencies requires an isolated molecule".into(),
         ));
     }
-    let mlip = if command.method == Method::Mlip && fixed_cell.is_none() {
+    let mlip = if command.method == Method::Mlip && direct.is_none() {
         let mut open = mlip_open(command.model, command.device).map_err(CliError::Failed)?;
         open.cell_ang = cell;
         Some(open)
@@ -250,11 +427,8 @@ pub(super) fn run(
     let cancel = Cancel::default();
     let started = Instant::now();
     let failed = |e: reshiki_xtb_jobs::Failure| CliError::Failed(e.to_string());
-    let mut summary = Map::from_iter([
-        ("task".into(), json!(command.task)),
-        ("model".into(), json!(command.model)),
+    summary.extend([
         ("charge".into(), json!(command.charge)),
-        ("threads".into(), json!(command.threads)),
         ("atoms".into(), json!(nuclei.len())),
         ("cell_ang".into(), json!(cell)),
         (
@@ -265,13 +439,19 @@ pub(super) fn run(
     if let Some(open) = &job.mlip {
         summary.insert("weights_sha256".into(), json!(open.weights_sha256));
     }
-    if let Some((FixedModel::MaceMetal(_), _)) = &fixed_cell {
+    if let Some((FixedModel::MaceMetal(_), _)) = &direct {
+        summary.insert("weights_sha256".into(), json!(MACE_WEIGHTS_SHA256));
+    }
+    if let Some((FixedModel::Pet(_), _)) = &direct {
+        summary.insert("weights_sha256".into(), json!(PET_WEIGHTS_SHA256));
+    }
+    if command.task == SimTask::Optimize {
         summary.insert(
-            "weights_sha256".into(),
-            json!("2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012"),
+            "convergence".into(),
+            json!(if command.tight { "tight" } else { "normal" }),
         );
     }
-    let result = match (command.task, fixed_cell) {
+    let result = match (command.task, direct) {
         (SimTask::Md, fixed_cell) => {
             let save_every = md_save_every(command.steps, nuclei.len(), command.save_every, err);
             let opts = MdOptions {
@@ -285,6 +465,10 @@ pub(super) fn run(
             if scheduled {
                 summary.insert("temperature_schedule".into(), json!(opts.temperature));
             }
+            // Record only the endpoints. The model setup and first force call
+            // can dominate short runs, especially on a cold GPU.
+            let mut initial = std::time::Duration::ZERO;
+            let mut integration = std::time::Duration::ZERO;
             // Publish the temporary file only after both integration and output succeed.
             let integrate = |mut file: Option<&mut dyn Write>| {
                 let mut write_error = None;
@@ -295,6 +479,11 @@ pub(super) fn run(
                     save_every,
                     &cancel,
                     |state| {
+                        if state.step == 0 {
+                            initial = started.elapsed();
+                        } else if state.step == opts.steps {
+                            integration = started.elapsed() - initial;
+                        }
                         if let (Some(file), Some(f)) = (file.as_deref_mut(), state.saved)
                             && let Err(error) = write_frame(
                                 file,
@@ -337,6 +526,12 @@ pub(super) fn run(
                 summary.insert("scf_accuracy".into(), json!(accuracy));
             }
             summary.extend([
+                ("initial_seconds".into(), json!(initial.as_secs_f64())),
+                (
+                    "integration_seconds".into(),
+                    json!(integration.as_secs_f64()),
+                ),
+                ("evaluations".into(), json!(last.step + 1)),
                 ("temperature_k".into(), json!(last.temperature_k)),
                 (
                     "target_temperature_k".into(),
@@ -361,12 +556,21 @@ pub(super) fn run(
                 fmax: Some(last.fmax_ev_per_ang),
             }
         }
-        (SimTask::CellOptimize, _) => {
+        (SimTask::CellOptimize, direct) | (SimTask::Optimize, direct @ Some(_)) => {
             let opts = CellOptOptions {
                 max_steps: command.steps,
                 ..Default::default()
             };
-            let report = run_cell_opt(&exe, job, opts, &cancel, |_| {}).map_err(failed)?;
+            let report = match direct {
+                Some((model, lattice)) => model.relax(
+                    job,
+                    lattice,
+                    (command.task == SimTask::CellOptimize).then_some(opts),
+                    &cancel,
+                ),
+                None => run_cell_opt(&exe, job, opts, &cancel, |_| {}),
+            }
+            .map_err(failed)?;
             let last = report
                 .frames
                 .last()
@@ -392,10 +596,27 @@ pub(super) fn run(
                 .map_err(CliError::Failed)?;
             }
             summary.extend([
+                ("evaluations".into(), json!(report.evaluations)),
                 ("cell_ang".into(), json!(last.cell_ang)),
                 ("pressure_gpa".into(), json!(last.pressure_gpa)),
                 ("positions_ang".into(), json!(last.positions_ang)),
             ]);
+            if let Some(step) = report.lbfgs_start {
+                summary.insert("lbfgs_start".into(), json!(step));
+            }
+            if let Some(sizes) = &report.pet_component_sizes {
+                summary.insert("pet_component_sizes".into(), json!(sizes));
+                if sizes.len() > 1 {
+                    let _ = writeln!(
+                        err,
+                        "reshiki: warning: PET sees {} disconnected groups at the final geometry. Check fragment placement before interpreting the energy.",
+                        sizes.len()
+                    );
+                }
+            }
+            if command.task == SimTask::CellOptimize {
+                summary.insert("stress_max_gpa".into(), json!(last.stress_max_gpa));
+            }
             Outcome {
                 engine: report.engine,
                 backend: report.backend_label,
@@ -408,21 +629,29 @@ pub(super) fn run(
             }
         }
         (_, Some((model, lattice))) => {
-            let point = model.single_point(&job, lattice, &cancel).map_err(failed)?;
-            let forces = if command.task == SimTask::Gradient {
-                let scale = -ANGSTROM_PER_BOHR / HARTREE_TO_EV;
-                let gradient: Vec<_> = point
-                    .forces_ev_per_ang
-                    .iter()
-                    .map(|v| v.map(|f| f * scale))
-                    .collect();
-                summary.insert("gradient_hartree_per_bohr".into(), json!(gradient));
-                summary.insert("forces_ev_per_ang".into(), json!(point.forces_ev_per_ang));
-                point.forces_ev_per_ang.as_slice()
+            let gradients = command.task == SimTask::Gradient;
+            let (point, sites) = model
+                .single_point_with_sites(&job, lattice, gradients, &cancel)
+                .map_err(failed)?;
+            if let Some(sites) = sites {
+                summary.insert("network_sites".into(), json!(sites));
+            }
+            if gradients || sites.is_none() {
+                summary.insert("stress_gpa".into(), json!(point.stress_gpa));
+            }
+            let energy_ev = point.energy_ev;
+            let positions = job.positions;
+            let forces = if gradients {
+                point.forces_ev_per_ang
             } else {
-                &[]
+                Vec::new()
             };
-            summary.insert("stress_gpa".into(), json!(point.stress_gpa));
+            if command.task == SimTask::Gradient {
+                let scale = -ANGSTROM_PER_BOHR / HARTREE_TO_EV;
+                let gradient: Vec<_> = forces.iter().map(|v| v.map(|f| f * scale)).collect();
+                summary.insert("gradient_hartree_per_bohr".into(), json!(gradient));
+                summary.insert("forces_ev_per_ang".into(), json!(forces));
+            }
             if let Some(path) = &command.output {
                 io::write_output_with(path, false, |file| {
                     write_frame(
@@ -430,10 +659,10 @@ pub(super) fn run(
                         &nuclei,
                         Snapshot {
                             step: 0,
-                            energy_ev: point.energy_ev,
+                            energy_ev,
                             cell,
-                            positions: &job.positions,
-                            forces,
+                            positions: &positions,
+                            forces: &forces,
                             md: None,
                         },
                     )
@@ -446,7 +675,7 @@ pub(super) fn run(
                 uhf,
                 steps: 0,
                 frames: 1,
-                energy_ev: point.energy_ev,
+                energy_ev,
                 converged: None,
                 fmax: forces
                     .iter()
@@ -514,11 +743,8 @@ pub(super) fn run(
                 .map_err(CliError::Failed)?;
             }
             if command.task == SimTask::Optimize {
-                summary.insert(
-                    "convergence".into(),
-                    json!(if command.tight { "tight" } else { "normal" }),
-                );
                 summary.insert("positions_ang".into(), json!(report.positions));
+                summary.insert("evaluations".into(), json!(report.evaluations.len()));
             }
             if command.task == SimTask::Gradient {
                 summary.insert(
@@ -611,16 +837,215 @@ mod tests {
     }
 
     #[test]
-    fn fixed_cell_models_require_supported_devices_tasks_and_periodicity() {
+    fn orb_batch_uses_automatic_spin_for_each_cell() {
+        let base = [
+            "input.extxyz",
+            "--model",
+            "orb-v3-conservative-20-omat",
+            "--batch",
+        ];
+        let cmd = parse(&base).unwrap();
+        assert_eq!(cmd.uhf, None);
+        assert!(cmd.batch);
+        for extra in [["--task", "gradient"], ["--uhf", "0"], ["--charge", "1"]] {
+            assert!(parse(&[&base[..], &extra].concat()).is_err());
+        }
+        assert!(parse(&["input.xyz", "--model", "gfn2", "--batch"]).is_err());
+    }
+
+    #[test]
+    fn batch_is_opt_in_for_neutral_mace_energies() {
+        let base = ["input.extxyz", "--model", "mace-mp-0b3"];
+        assert!(!parse(&base).unwrap().batch);
+        let batch = |extra: &[&str]| parse(&[&base[..], &["--batch"], extra].concat());
+        let default = batch(&[]).unwrap();
+        assert!(default.batch);
+        assert_eq!(default.task, SimTask::Energy);
+        assert_eq!(default.device, MlipDevice::Auto);
+        assert_eq!(default.threads, 4);
+        assert_eq!((default.charge, default.uhf), (0, Some(0)));
+        assert!(batch(&["--task", "energy", "--device", "gpu", "--threads", "4"]).is_ok());
+        for extra in [
+            ["--device", "cpu"],
+            ["--threads", "1"],
+            ["--task", "gradient"],
+            ["--charge", "1"],
+            ["--uhf", "1"],
+            ["--out", "results.xyz"],
+        ] {
+            assert!(batch(&extra).is_err(), "{extra:?}");
+        }
+        assert!(parse(&["input.xyz", "--batch", "--model", "polymer-ff"]).is_err());
+    }
+
+    const AU: &str = "1\r\nLattice=\"4 0 0 0 4 0 0 0 4\"\r\nAu 0 0 0\r\n";
+
+    #[test]
+    fn batch_frames_have_independent_species_properties_and_cells() {
+        let input = format!(
+            "\n{AU}\r\n2\nLattice=\"5 0 0 0.3 6 0 0 0 7\" Properties=pos:R:3:Z:I:1\n0 0 0 46\n1 2 3 8"
+        );
+        let frames = batch_structures(&input).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].numbers, [79]);
+        assert_eq!(frames[0].cell_ang[1], [0., 4., 0.]);
+        assert_eq!(frames[1].numbers, [46, 8]);
+        assert_eq!(frames[1].positions_ang[1], [1., 2., 3.]);
+        assert_eq!(frames[1].cell_ang[1], [0.3, 6., 0.]);
+    }
+
+    #[test]
+    fn batch_rejects_empty_oversized_and_malformed_frames_before_inference() {
+        assert!(batch_structures(" \n").is_err());
+        assert!(batch_structures(&AU.repeat(crate::qcdata::MAX_FRAMES + 1)).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("batch.xyz");
+        for tail in [
+            "extra line",
+            "0\n\n",
+            "2\nLattice=\"4 0 0 0 4 0 0 0 4\"\nO 0 0 0\n",
+            "1\nno lattice\nO 0 0 0\n",
+            "1\nLattice=\"4 0 0 0 4 0 0 0 4\" pbc=\"T T F\"\nO 0 0 0\n",
+            "1\nLattice=\"4 0 0 0 4 0 0 0 4\"\nO 0 NaN 0\n",
+            "18446744073709551615\n",
+        ] {
+            std::fs::write(&path, format!("{AU}{tail}")).unwrap();
+            let command =
+                parse(&[path.to_str().unwrap(), "--batch", "--model", "mace-mp-0b3"]).unwrap();
+            let mut out = Vec::new();
+            let result = run(command, &mut out, &mut Vec::new());
+            assert!(
+                matches!(result, Err(CliError::Failed(msg)) if msg.contains("Batch frame 2")),
+                "{tail:?}"
+            );
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn direct_models_require_supported_devices_tasks_and_periodicity() {
         for (model, unsupported) in [("polymer-ff", "gpu"), ("mace-mp-0b3", "cpu")] {
             assert!(parse(&["input.xyz", "--model", model, "--device", unsupported]).is_err());
-            assert!(parse(&["input.xyz", "--model", model, "--task", "optimize"]).is_err());
+        }
+        for model in ["polymer-ff", "mace-mp-0b3", "pet-oam-l"] {
+            assert!(parse(&["input.xyz", "--model", model, "--task", "frequencies"]).is_err());
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("molecule.xyz");
             std::fs::write(&file, "2\nH2\nH 0 0 0\nH 0 0 0.74\n").unwrap();
             let cmd = parse(&[file.to_str().unwrap(), "--model", model]).unwrap();
             let result = run(cmd, &mut Vec::new(), &mut Vec::new());
             assert!(matches!(result,Err(CliError::Failed(msg)) if msg.contains("Lattice")));
+        }
+    }
+
+    #[test]
+    fn optimizer_selection_is_specific_to_pet_fixed_cell_relaxation() {
+        let base = ["cell.extxyz", "--model", "pet-oam-l", "--task", "optimize"];
+        assert_eq!(parse(&base).unwrap().optimizer, PetOptimizer::Auto);
+        for (flag, expected) in [
+            ("auto", PetOptimizer::Auto),
+            ("anc", PetOptimizer::Anc),
+            ("fixed30", PetOptimizer::Fixed30),
+            ("adaptive", PetOptimizer::Adaptive),
+            ("lbfgs", PetOptimizer::Lbfgs),
+        ] {
+            let cmd = parse(&[&base[..], &["--optimizer", flag]].concat()).unwrap();
+            assert_eq!(cmd.optimizer, expected);
+        }
+        for (model, task, flag) in [
+            ("mace-mp-0b3", "optimize", "lbfgs"),
+            ("pet-oam-l", "cell-optimize", "adaptive"),
+            ("pet-oam-l", "md", "anc"),
+            ("pet-oam-l", "optimize", "unknown"),
+        ] {
+            assert!(
+                parse(&[
+                    "cell.extxyz",
+                    "--model",
+                    model,
+                    "--task",
+                    task,
+                    "--optimizer",
+                    flag
+                ])
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn pet_supports_neutral_periodic_simulations_and_batch_energy() {
+        let base = &["input.extxyz", "--model", "pet-oam-l"][..];
+        assert_eq!(parse(base).unwrap().device, MlipDevice::Auto);
+        for task in ["energy", "gradient", "optimize", "cell-optimize", "md"] {
+            let cmd = parse(&[base, &["--task", task, "--device", "cpu"]].concat()).unwrap();
+            assert_eq!(cmd.method, Method::Mlip);
+            assert_eq!(cmd.device, MlipDevice::Cpu);
+            assert_eq!((cmd.charge, cmd.uhf, cmd.threads), (0, Some(0), 1));
+        }
+        let batch = parse(&[base, &["--batch", "--device", "gpu", "--uhf", "0"]].concat()).unwrap();
+        assert!(batch.batch);
+        assert_eq!(batch.task, SimTask::Energy);
+        assert_eq!(batch.device, MlipDevice::Gpu);
+        assert_eq!(batch.threads, 1);
+        for flags in [
+            &["--charge", "-1"][..],
+            &["--uhf", "1"],
+            &["--threads", "1"],
+            &["--threads", "4"],
+            &["--device", "mps"],
+            &["--device", "metal"],
+            &["--batch", "--charge", "1"],
+            &["--batch", "--uhf", "1"],
+            &["--batch", "--task", "gradient"],
+            &["--batch", "--out", "result.extxyz"],
+        ] {
+            assert!(parse(&[base, flags].concat()).is_err(), "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn mace_and_pet_default_to_zero_uhf_before_electron_counting() {
+        let mace = ["input.xyz", "--model", "mace-mp-0b3"];
+        assert_eq!(parse(&mace).unwrap().uhf, Some(0));
+        assert_eq!(
+            parse(&["input.xyz", "--model", "pet-oam-l"]).unwrap().uhf,
+            Some(0)
+        );
+        let explicit = parse(&[&mace[..], &["--uhf", "1"]].concat()).unwrap();
+        assert_eq!(explicit.uhf, Some(1));
+        for model in ["polymer-ff", "orb-v3-conservative-20-omat", "gfn2"] {
+            assert_eq!(parse(&["input.xyz", "--model", model]).unwrap().uhf, None);
+        }
+    }
+
+    #[test]
+    fn mace_accepts_atomic_and_cell_relaxation() {
+        for (task, expected) in [
+            ("optimize", SimTask::Optimize),
+            ("cell-optimize", SimTask::CellOptimize),
+        ] {
+            assert!(parse(&["input.xyz", "--model", "polymer-ff", "--task", task]).is_err());
+            let args = [
+                "input.xyz",
+                "--model",
+                "mace-mp-0b3",
+                "--task",
+                task,
+                "--steps",
+                "7",
+            ];
+            let command = parse(&args).unwrap();
+            assert_eq!(command.task, expected);
+            assert_eq!(command.threads, 4);
+            assert_eq!(command.steps, 7);
+            let tight = parse(&[&args[..], &["--convergence", "tight"]].concat());
+            if expected == SimTask::Optimize {
+                assert!(tight.unwrap().tight);
+            } else {
+                assert!(tight.is_err());
+            }
+            assert!(parse(&[&args[..], &["--threads", "1"]].concat()).is_err());
         }
     }
 
@@ -651,6 +1076,11 @@ mod tests {
         let summary: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(summary["model"], "polymer-ff");
         assert_eq!(summary["frames"], 4);
+        assert_eq!(summary["evaluations"], 6);
+        let initial = summary["initial_seconds"].as_f64().unwrap();
+        let integration = summary["integration_seconds"].as_f64().unwrap();
+        assert!(initial > 0. && integration > 0.);
+        assert!(initial + integration <= summary["elapsed_seconds"].as_f64().unwrap());
         assert_eq!(summary["time_fs"], 2.5);
         assert!(summary["pressure_gpa"].is_number());
         let xyz = std::fs::read_to_string(&path).unwrap();

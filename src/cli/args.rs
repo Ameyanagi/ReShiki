@@ -40,7 +40,10 @@ pub(crate) enum Command {
     Info,
     Version,
     Calc(Calc),
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
+    DownloadModel,
     Simulate(Simulate),
+    CrystalSearch(CrystalSearch),
     Conformers(Conformers),
     Ts(Ts),
     TsRsk(TsRsk),
@@ -100,6 +103,7 @@ pub(crate) enum SimTask {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Simulate {
     pub(crate) file: PathBuf,
+    pub(crate) batch: bool,
     pub(crate) task: SimTask,
     pub(crate) model: &'static str,
     pub(crate) method: Method,
@@ -112,8 +116,33 @@ pub(crate) struct Simulate {
     pub(crate) timestep_fs: f64,
     pub(crate) save_every: Option<usize>,
     pub(crate) tight: bool,
+    pub(crate) optimizer: reshiki_xtb_jobs::periodic::PetOptimizer,
     pub(crate) seed: u64,
     pub(crate) output: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct CrystalSearch {
+    pub(crate) formula: Option<String>,
+    pub(crate) elements: Option<String>,
+    pub(crate) formula_units: Vec<usize>,
+    pub(crate) max_atoms: usize,
+    pub(crate) model: &'static str,
+    pub(crate) also_model: Option<&'static str>,
+    pub(crate) device: MlipDevice,
+    pub(crate) workers: Option<usize>,
+    pub(crate) population: usize,
+    pub(crate) max_relaxations_per_size: usize,
+    pub(crate) steps: usize,
+    pub(crate) seed: u64,
+    pub(crate) random_only: bool,
+    pub(crate) explore: bool,
+    pub(crate) space_groups: bool,
+    pub(crate) budget: Option<usize>,
+    pub(crate) grow_to: Option<usize>,
+    pub(crate) restack: bool,
+    pub(crate) live: bool,
+    pub(crate) output: PathBuf,
 }
 
 /// `calc`: the first XYZ frame and one xTB calculation.
@@ -514,7 +543,17 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
+        #[cfg(any(feature = "xtb", feature = "mlip"))]
+        "download-model" => {
+            if options(spec, rest)?.input.as_deref()
+                != Some(OsStr::new(crate::mlip_download::PET.id))
+            {
+                return Err("download-model requires the model name pet-oam-l".into());
+            }
+            Ok(Command::DownloadModel)
+        }
         "simulate" => simulate(&options(spec, rest)?),
+        "crystal-search" => crystal_search(&options(spec, rest)?),
         "ts" if has_ts_option(spec, rest, "--animate") => {
             ts_movie(options(&commands::TS_MOVIE, rest)?)
         }
@@ -619,6 +658,7 @@ fn simulate(options: &Options) -> Result<Command, String> {
     let (model, method) = match option_text("--model", options.model.as_deref())? {
         Some("polymer-ff") => ("polymer-ff", Method::Mlip),
         Some("mace-mp-0b3") => ("mace-mp-0b3", Method::Mlip),
+        Some("pet-oam-l") => ("pet-oam-l", Method::Mlip),
         Some("gfn2") => ("gfn2", Method::Gfn2),
         Some("gfnff") => ("gfnff", Method::Gfnff),
         Some("gxtb") => ("gxtb", Method::Gxtb),
@@ -631,11 +671,14 @@ fn simulate(options: &Options) -> Result<Command, String> {
         None => return Err("simulate needs --model".into()),
     };
     let device = mlip_device(options.device.as_deref())?;
-    let fixed = matches!(model, "polymer-ff" | "mace-mp-0b3");
-    if fixed && !matches!(task, SimTask::Energy | SimTask::Gradient | SimTask::Md) {
+    if model == "polymer-ff" && !matches!(task, SimTask::Energy | SimTask::Gradient | SimTask::Md) {
         return Err(format!(
             "{model} supports energy, gradient and md at fixed cell"
         ));
+    }
+    let direct_mlip = matches!(model, "mace-mp-0b3" | "pet-oam-l");
+    if direct_mlip && task == SimTask::Frequencies {
+        return Err(format!("{model} does not support frequencies"));
     }
     if model == "polymer-ff" && device == MlipDevice::Gpu {
         return Err("polymer-ff runs on CPU. Use --device cpu or auto".into());
@@ -647,6 +690,7 @@ fn simulate(options: &Options) -> Result<Command, String> {
         return Err("--device gpu requires an ML potential".into());
     }
     if task == SimTask::CellOptimize
+        && !direct_mlip
         && !reshiki_mlip::find_catalog(model).is_some_and(|m| m.periodic_capable)
     {
         return Err("--task cell-optimize needs a periodic ML potential such as orb-v3-conservative-20-omat".into());
@@ -655,7 +699,13 @@ fn simulate(options: &Options) -> Result<Command, String> {
     if threads.is_some_and(|n| !(1..=64).contains(&n)) {
         return Err("--threads must be from 1 to 64".into());
     }
-    let threads = if fixed {
+    let threads = if model == "pet-oam-l" {
+        if threads.is_some() {
+            return Err("Omit --threads for pet-oam-l. The backend manages parallelism".into());
+        }
+        // One driver calls the native backend, which manages its own parallelism.
+        1
+    } else if matches!(model, "polymer-ff" | "mace-mp-0b3") {
         let count = if model == "polymer-ff" { 1 } else { 4 };
         if threads.is_some_and(|n| n != count) {
             return Err(format!("Omit --threads for {model} or set it to {count}"));
@@ -729,6 +779,19 @@ fn simulate(options: &Options) -> Result<Command, String> {
         Some("tight") => true,
         Some(_) => return Err("--convergence must be normal or tight".into()),
     };
+    use reshiki_xtb_jobs::periodic::PetOptimizer;
+    let optimizer = match option_text("--optimizer", options.optimizer.as_deref())? {
+        None => PetOptimizer::Auto,
+        Some(_) if model != "pet-oam-l" || task != SimTask::Optimize => {
+            return Err("--optimizer requires --model pet-oam-l --task optimize".into());
+        }
+        Some("auto") => PetOptimizer::Auto,
+        Some("anc") => PetOptimizer::Anc,
+        Some("fixed30") => PetOptimizer::Fixed30,
+        Some("adaptive") => PetOptimizer::Adaptive,
+        Some("lbfgs") => PetOptimizer::Lbfgs,
+        Some(_) => return Err("--optimizer must be auto, anc, fixed30, adaptive or lbfgs".into()),
+    };
     let save_every = optional_integer("--save-every", options.save_every.as_deref())?;
     if save_every == Some(0) {
         return Err("--save-every must be at least 1".into());
@@ -742,22 +805,165 @@ fn simulate(options: &Options) -> Result<Command, String> {
                 .ok_or("--out needs a file path")
         })
         .transpose()?;
+    let charge = charge(options.charge.as_deref())?;
+    // MACE and PET have no spin input, including for odd-electron periodic cells.
+    let default_uhf = direct_mlip.then_some(0);
+    let uhf = uhf(options.uhf.as_deref())?.or(default_uhf);
+    if model == "pet-oam-l" && (charge != 0 || uhf != Some(0)) {
+        return Err("pet-oam-l requires --charge 0 and --uhf 0".into());
+    }
+    if options.batch {
+        if !(direct_mlip || model == "orb-v3-conservative-20-omat") || task != SimTask::Energy {
+            return Err(
+                "--batch requires mace-mp-0b3, pet-oam-l or orb-v3-conservative-20-omat and --task energy"
+                    .into(),
+            );
+        }
+        if output.is_some() {
+            return Err("--batch does not support --out".into());
+        }
+        if charge != 0 || uhf != default_uhf {
+            return Err(
+                "--batch requires neutral cells. Omit --uhf so each frame uses the model default"
+                    .into(),
+            );
+        }
+    }
     Ok(Command::Simulate(Simulate {
         file,
+        batch: options.batch,
         task,
         model,
         method,
         device,
         threads,
-        charge: charge(options.charge.as_deref())?,
-        uhf: uhf(options.uhf.as_deref())?,
+        charge,
+        uhf,
         steps,
         temperature,
         timestep_fs,
         save_every,
         tight,
+        optimizer,
         seed: integer("--seed", options.seed.as_deref(), 42)?,
         output,
+    }))
+}
+
+fn crystal_search(options: &Options) -> Result<Command, String> {
+    fn bounded(
+        flag: &str,
+        value: Option<&OsStr>,
+        default: usize,
+        min: usize,
+        max: usize,
+    ) -> Result<usize, String> {
+        let n = integer(flag, value, default)?;
+        if !(min..=max).contains(&n) {
+            return Err(format!("{flag} must be from {min} to {max}"));
+        }
+        Ok(n)
+    }
+
+    fn search_model(flag: &str, value: Option<&OsStr>) -> Result<Option<&'static str>, String> {
+        match option_text(flag, value)? {
+            None => Ok(None),
+            Some(commands::CRYSTAL_SEARCH_MODEL) => Ok(Some(commands::CRYSTAL_SEARCH_MODEL)),
+            Some("mace-mp-0b3") => Ok(Some("mace-mp-0b3")),
+            Some("pet-oam-l") => Ok(Some("pet-oam-l")),
+            _ => Err(format!(
+                "crystal-search {flag} must be orb-v3-conservative-20-omat, mace-mp-0b3 or pet-oam-l"
+            )),
+        }
+    }
+
+    if options.input.is_some() {
+        return Err("crystal-search takes no positional input".into());
+    }
+    let formula = option_text("--formula", options.formula.as_deref())?;
+    let elements = option_text("--elements", options.elements.as_deref())?;
+    match (formula, elements) {
+        (Some(_), None) if options.max_atoms.is_some() => {
+            return Err("--max-atoms requires --elements".into());
+        }
+        (None, Some(_)) if options.formula_units.is_some() => {
+            return Err("--formula-units requires --formula".into());
+        }
+        (Some(_), None) | (None, Some(_)) => {}
+        _ => return Err("crystal-search needs exactly one of --formula or --elements".into()),
+    }
+    let formula_units = option_text("--formula-units", options.formula_units.as_deref())?
+        .unwrap_or("1")
+        .split(',')
+        .map(|count| count.trim().parse::<usize>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "--formula-units needs comma-separated positive integers")?;
+    if options.grow_to.is_some() && options.random_only {
+        return Err("--grow-to cannot be used with --random-only".into());
+    }
+    if options.space_groups && options.random_only {
+        return Err("--space-groups cannot be used with --random-only".into());
+    }
+    if options.explore && options.random_only {
+        return Err("choose either --explore or --random-only".into());
+    }
+    if options.restack && options.grow_to.is_none() {
+        return Err("--restack requires --grow-to N".into());
+    }
+    let device = mlip_device(options.device.as_deref())?;
+    let model = search_model("--model", options.model.as_deref())?
+        .unwrap_or(commands::CRYSTAL_SEARCH_MODEL);
+    if model == "mace-mp-0b3" && device == MlipDevice::Cpu {
+        return Err("mace-mp-0b3 requires Metal. Use --device gpu or auto".into());
+    }
+    let also_model = search_model("--also-model", options.also_model.as_deref())?;
+    if also_model == Some(model) {
+        return Err("--also-model must differ from the primary --model".into());
+    }
+    let output = options
+        .output
+        .as_deref()
+        .filter(|path| !path.is_empty() && *path != "-")
+        .ok_or("crystal-search needs --out DIR for a new directory")?;
+    Ok(Command::CrystalSearch(CrystalSearch {
+        formula: formula.map(str::to_owned),
+        elements: elements.map(str::to_owned),
+        formula_units,
+        max_atoms: bounded("--max-atoms", options.max_atoms.as_deref(), 4, 2, 12)?,
+        model,
+        also_model,
+        device,
+        workers: options
+            .workers
+            .as_deref()
+            .map(|v| bounded("--workers", Some(v), 1, 1, 8))
+            .transpose()?,
+        population: bounded("--population", options.population.as_deref(), 12, 2, 256)?,
+        max_relaxations_per_size: bounded(
+            "--max-relaxations-per-size",
+            options.max_relaxations_per_size.as_deref(),
+            48,
+            1,
+            10_000,
+        )?,
+        steps: bounded("--steps", options.steps.as_deref(), 300, 1, 2000)?,
+        seed: integer("--seed", options.seed.as_deref(), 42)?,
+        random_only: options.random_only,
+        explore: options.explore || options.grow_to.is_some() || options.space_groups,
+        space_groups: options.space_groups,
+        restack: options.restack,
+        grow_to: options
+            .grow_to
+            .as_deref()
+            .map(|v| bounded("--grow-to", Some(v), 1, 1, 256))
+            .transpose()?,
+        budget: options
+            .budget
+            .as_deref()
+            .map(|v| bounded("--budget", Some(v), 1, 1, usize::MAX))
+            .transpose()?,
+        live: options.live,
+        output: PathBuf::from(output),
     }))
 }
 
@@ -2092,6 +2298,7 @@ struct Options {
     seed: Option<OsString>,
     conventions: Option<OsString>,
     task: Option<OsString>,
+    batch: bool,
     save_every: Option<OsString>,
     timestep_fs: Option<OsString>,
     temperature: Option<OsString>,
@@ -2099,6 +2306,20 @@ struct Options {
     steps: Option<OsString>,
     device: Option<OsString>,
     model: Option<OsString>,
+    also_model: Option<OsString>,
+    formula: Option<OsString>,
+    elements: Option<OsString>,
+    formula_units: Option<OsString>,
+    max_atoms: Option<OsString>,
+    population: Option<OsString>,
+    max_relaxations_per_size: Option<OsString>,
+    random_only: bool,
+    explore: bool,
+    space_groups: bool,
+    budget: Option<OsString>,
+    grow_to: Option<OsString>,
+    restack: bool,
+    live: bool,
     alpb: Option<OsString>,
     gbsa: Option<OsString>,
     solvent_correction: Option<OsString>,
@@ -2135,6 +2356,7 @@ struct Options {
     json_file: Option<OsString>,
     solvent: Option<OsString>,
     convergence: Option<OsString>,
+    optimizer: Option<OsString>,
     fix: Option<OsString>,
     svg: Option<OsString>,
     png: Option<OsString>,
@@ -2266,6 +2488,15 @@ fn parse_options(
                 "--steps" => options.steps = Some(value),
                 "--device" => options.device = Some(value),
                 "--model" => options.model = Some(value),
+                "--also-model" => options.also_model = Some(value),
+                "--formula" => options.formula = Some(value),
+                "--elements" => options.elements = Some(value),
+                "--formula-units" => options.formula_units = Some(value),
+                "--max-atoms" => options.max_atoms = Some(value),
+                "--population" => options.population = Some(value),
+                "--grow-to" => options.grow_to = Some(value),
+                "--budget" => options.budget = Some(value),
+                "--max-relaxations-per-size" => options.max_relaxations_per_size = Some(value),
                 "--alpb" => options.alpb = Some(value),
                 "--gbsa" => options.gbsa = Some(value),
                 "--solvent-correction" => options.solvent_correction = Some(value),
@@ -2295,6 +2526,7 @@ fn parse_options(
                 "--json" => options.json_file = Some(value),
                 "--solvent" => options.solvent = Some(value),
                 "--convergence" => options.convergence = Some(value),
+                "--optimizer" => options.optimizer = Some(value),
                 "--fix" => options.fix = Some(value),
                 "--svg" => options.svg = Some(value),
                 "--png" => options.png = Some(value),
@@ -2318,6 +2550,12 @@ fn parse_options(
                 "--json" => options.json = true,
                 "--locants" => options.locants = true,
                 "--gradient" => options.gradient = true,
+                "--random-only" => options.random_only = true,
+                "--explore" => options.explore = true,
+                "--space-groups" => options.space_groups = true,
+                "--restack" => options.restack = true,
+                "--live" => options.live = true,
+                "--batch" => options.batch = true,
                 "--wbo" => options.wbo = true,
                 "--esp" => options.esp = true,
                 "--remap-hydrogens" => options.remap_hydrogens = true,

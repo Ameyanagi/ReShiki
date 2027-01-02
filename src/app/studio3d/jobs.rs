@@ -90,6 +90,14 @@ impl App {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
+        if !force_local
+            && let Some(reason) = studio
+                .compute
+                .disabled_model(self.appearance.mlip.pet_disabled)
+        {
+            studio.status = reason.into();
+            return Task::none();
+        }
         if let Err(err) = studio.structure.validate_elements() {
             studio.status = err;
             return Task::none();
@@ -132,7 +140,7 @@ impl App {
                 .compute
                 .unavailability_for_structure(&studio.structure, force_local)
         {
-            studio.status = reason.into();
+            studio.status = studio.compute.launch_error(reason);
             return Task::none();
         }
         let source_geom_id = studio.geometry_state_id;
@@ -473,6 +481,14 @@ impl App {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
+        if constraint.is_none()
+            && let Some(reason) = studio
+                .compute
+                .disabled_model(self.appearance.mlip.pet_disabled)
+        {
+            studio.status = reason.into();
+            return Task::none();
+        }
         if studio.structure.atoms.is_empty() {
             studio.status = "Nothing to clean".into();
             return Task::none();

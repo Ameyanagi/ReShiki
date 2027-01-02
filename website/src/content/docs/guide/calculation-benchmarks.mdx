@@ -1,0 +1,116 @@
+---
+title: Crystal MLIP benchmarks
+description: Compare MACE-MP-0b3, Orb-v3 OMat and PET-OAM-L on silicon and AuPdO₂. Reproduce the molecular dynamics, force and relaxation timings with the ReShiki CLI.
+---
+
+import CrystalBenchmarks from "../../../components/CrystalBenchmarks.astro";
+import PetOptimizerComparison from "../../../components/PetOptimizerComparison.astro";
+
+For a quick estimate of how long a trajectory will take, start with **milliseconds per step**. For a one-off calculation, include model setup. For a relaxation, check convergence before comparing times.
+
+<CrystalBenchmarks />
+
+For the 512-atom trajectory MACE-MP-0b3 Medium was fastest here. At fixed lattice, PET reached convergence sooner than Orb on both larger AuPdO₂ inputs and displaced silicon. The optimizer took a different number of steps with each potential.
+
+The three-model charts and search timings use the same full ReShiki build from before the optimizer update on an Apple M4 with 32 GB of unified memory and 10 GPU cores. The fixed-cell comparison below uses the updated optimizer. Both studies used **Metal FP32**. ReShiki uses llmlip.rs for MACE-MP-0b3 Medium and its native Rust engines for Orb-v3 Conservative 20 OMat and PET-OAM-L. Each run started a fresh process with the weights already on disk. We rotated the model order across three runs.
+
+## How to read the results
+
+- **Molecular dynamics** reports integration time after the initial forces. Each model starts from the same periodic cell, seed and temperature settings. The forces then move the atoms along different paths. The total time includes setup and step zero.
+- **Energy, forces and stress** starts each model on identical coordinates and includes loading. The 512-atom silicon input for this test is displaced. For comparisons with a model already loaded, see [warm PET timings](/developer/crystal-campaigns/#warm-inference).
+- **Relaxation** measures the time to the optimizer’s stopping point. The initial geometry is the same for all three models. Their energy landscapes and the number of trial moves differ. A step limit means the geometry still needs work.
+
+These are speed measurements. To assess a stability ranking, compare the same candidates with consistent elemental reference energies and [check the crystal structures against known phases](/developer/crystal-campaigns/). Never combine absolute energies from different models into one convex hull.
+
+## Choose a PET fixed-cell optimizer
+
+For speed, use `--optimizer lbfgs`. To let the model explore a different
+path before switching to L-BFGS, use `--optimizer adaptive`, the default
+below 64 atoms. At 64 atoms and above, the default starts with L-BFGS
+to avoid the dense ANC matrices. These choices apply to `simulate --task optimize`.
+A crystal search optimizes the lattice as well as the atoms.
+
+<PetOptimizerComparison />
+
+The four methods converged on all 20 development cells and all 18 completed
+validation cells. We stopped after 18 of the 24 planned validation cells had
+four complete repeats for each method. The remaining six are excluded.
+L-BFGS used the fewest calls overall. Adaptive switching finished more than
+1 meV/atom lower on five cells and higher on one. This comparison measures
+local minima on a single potential. It cannot identify a global ground state.
+
+See [how to run all four methods](/developer/cli-calculations/#choose-a-pet-fixed-cell-optimizer)
+and [how the switch is decided](/developer/crystal-campaigns/#how-adaptive-switching-works).
+
+## Run the silicon benchmark
+
+1. Use the [full desktop build](/developer/cli-calculations/) on Apple Silicon. Install [MACE-MP-0b3 Medium](/developer/mace-metal/). Download Orb-v3 OMat from **Settings → Calculations**. Download PET-OAM-L there or use the CLI command below. The weights stay on your machine.
+2. Download the [512-atom silicon cell](/examples/crystals/si-512.extxyz) into a new folder as `si-512.extxyz`. This is diamond silicon with a 5.431 Å lattice constant repeated four times in each direction.
+3. Open a terminal in that folder. Use the same executable for every run. The example assumes `reshiki` is on your path.
+
+```sh
+reshiki --cli download-model pet-oam-l
+```
+
+The following command runs one trial per model. Each trajectory uses a 1 fs time step, a 300 K Langevin thermostat, seed 42 and a fixed cell. For the three-trial comparison, repeat in two new folders, moving the first model to the end each time.
+
+```sh
+for model in mace-mp-0b3 orb-v3-conservative-20-omat pet-oam-l; do
+  reshiki --cli simulate si-512.extxyz --model "$model" --device gpu \
+    --task md --steps 40 --temperature 300 --timestep-fs 1 \
+    --seed 42 --save-every 20 --out "$model.extxyz" > "$model.json" || break
+  jq '{model,backend,steps,frames,evaluations,initial_seconds,elapsed_seconds,
+       ms_per_step:(1000*.integration_seconds/.steps)}' "$model.json"
+done
+```
+
+Check for 40 steps, 41 force evaluations and three saved frames. The [jq](https://jqlang.org/) command only extracts fields from JSON. Open the output files directly if you do not have it. For the AuPdO₂ measurements, use 100 steps of 0.5 fs and save every tenth step. These short runs measure throughput. They cannot establish equilibrium.
+
+## Longer trajectories
+
+For a longer check, set `--steps 10000` and use a new output name. At 1 fs per step, this gives 10 ps, 10,001 force evaluations and 501 saved frames. See [the full 512-atom example](/developer/cli-calculations/#run-10-ps-with-512-atoms).
+
+On an ordered supercell, PET can reuse exact copies of its network inputs. Check `network_sites` against `atoms` in an energy or gradient result. Displacements can remove these matches. Use `RESHIKI_PET_SITE_REUSE=0` to measure the full network. See [how to check site reuse](/developer/cli-calculations/#check-how-many-sites-pet-evaluated).
+
+## Search from the formula alone
+
+We also started from **AuPdO₂ and seed 811** without any input structure. Each search generated eight four-atom cells using the same mix of operators. This tests one initial population. It does not test recovery of the thermodynamic ground state.
+
+| Potential          | Automatic workers | Force evaluations | Median wall time |
+| ------------------ | ----------------: | ----------------: | ---------------: |
+| MACE-MP-0b3 Medium |                 1 |               311 |           0.65 s |
+| Orb-v3 OMat        |                 1 |               285 |           1.53 s |
+| PET-OAM-L          |                 8 |               230 |           2.53 s |
+
+All three retained seven candidates. Start 7 reached the allowed volume limit under every potential. Wall time includes launching the command, loading the model and writing live output. PET can batch several independent cells on Metal. A separate test at fixed worker counts found a [2.15× speedup from one to eight PET workers](/developer/crystal-campaigns/#install-pet-oam-l-for-studio-and-the-cli). A single MD trajectory has no such parallelism between steps.
+
+```sh
+for model in mace-mp-0b3 orb-v3-conservative-20-omat pet-oam-l; do
+  time reshiki --cli crystal-search --model "$model" --device gpu \
+    --formula AuPdO2 --space-groups --explore --population 8 \
+    --max-relaxations-per-size 8 --steps 120 --seed 811 \
+    --live --out "search-$model" > "search-$model.json" || break
+  jq '{model, workers:.options.workers, attempts, evaluations,
+       retained:(.candidates | length)}' "search-$model/result.json"
+done
+```
+
+Use a new output directory for each repetition. Inspect `attempts.jsonl` for the stop reason of each attempt. To allow later generations, raise `--max-relaxations-per-size` above the population.
+
+## Reproduce the force and relaxation tests
+
+Download the AuPdO₂ cells with [4 atoms](/examples/crystals/au-pd-o-4.extxyz), [32 atoms](/examples/crystals/au-pd-o-32.extxyz) or [64 atoms](/examples/crystals/au-pd-o-64.extxyz), or use the [displaced silicon cell](/examples/crystals/si-512-displaced.extxyz). The AuPdO₂ cells were generated with MACE, so they can favor it in relaxation tests. The silicon coordinates come from an earlier PET trajectory. Run these commands in the folder with the inputs. Set `model` to any model in the loop above.
+
+```sh
+model=pet-oam-l
+cell=au-pd-o-32.extxyz
+reshiki --cli simulate "$cell" --model "$model" --device gpu \
+  --task gradient > forces.json
+reshiki --cli simulate "$cell" --model "$model" --device gpu \
+  --task optimize --steps 300 --out relaxed.extxyz > relaxed.json
+jq '{converged,steps,evaluations,fmax_ev_per_ang,elapsed_seconds}' relaxed.json
+```
+
+The four-atom relaxation uses `--task cell-optimize` to relax both lattice and atoms. Require `converged`, a maximum force of at most 0.05 eV/Å and a maximum absolute stress component of at most 0.1 GPa. For larger inputs the benchmark keeps the lattice fixed. The earlier build did not report fixed-cell Orb evaluation counts. Current results include trial evaluations in `evaluations`.
+
+For [crystal search](/developer/crystal-campaigns/), candidates can relax concurrently. One trajectory must finish each force calculation before starting the next. Compare complete searches at matched budgets when choosing an engine for exploration.

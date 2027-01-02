@@ -20,7 +20,6 @@ use super::viewport::{RenderStyle, Tool, Viewport, ViewportEvent};
 use super::{
     Action, BuriedPick, INSPECTOR_SCROLL_ID, InspectorPage, Studio, TolmanMode, ViewDirection,
 };
-use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{
     SEGMENT_MARGIN, control, disclosure, error_text, inspector_tabs, muted_text, panel, segment,
     segment_track,
@@ -41,6 +40,16 @@ use input::input_page;
 use reshiki::accessibility::{self, button as accessible_button};
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
 use reshiki::models3d::Look;
+
+/// Read-only, app-wide settings shared across Studio tabs.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ModelControls<'a> {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) download: Option<&'a crate::app::mlip::ActiveDownload>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) error: Option<&'a str>,
+    pub(super) pet_disabled: bool,
+}
 
 /// Matches ReShiki's calm 2D left-rail 3-column element grid.
 const RAIL_ATOM_ROWS: [[&str; 3]; 3] = [["H", "C", "N"], ["O", "S", "P"], ["F", "Cl", "Br"]];
@@ -76,12 +85,16 @@ pub(super) fn view<'a>(
     inspector_width: f32,
     linked: bool,
     destination: Option<String>,
-    mlip: &'a MlipState,
+    mlip: ModelControls<'a>,
     clipboard: Option<&'a GroupClipboard>,
     copied_atoms: Option<usize>,
     saved_templates: &'a [reshiki::qc_input::Template],
     neb_sources: Vec<super::NebSource>,
 ) -> Element<'a, Action> {
+    if let Some(browser) = &studio.phase {
+        let owner = studio.image_owner;
+        return super::phase::view(browser).map(move |a| Action::Phase(owner, a));
+    }
     let ctx_bar = context_bar(studio, linked, destination);
     let left_rail = container(responsive(move |size| {
         tool_rail(studio, size.height < 640.)
@@ -267,7 +280,7 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
         preset_picker,
         accessible_button(
             "studio3d-import",
-            "Import structure",
+            "Import structure or ternary search JSON",
             text("Import…").size(12).wrapping(text::Wrapping::None)
         )
         .padding([6, 10])
@@ -1760,7 +1773,7 @@ fn periodic_table_popover(studio: &Studio, colors: ColorTheme) -> Element<'_, Ac
 
 fn inspector_panel<'a>(
     studio: &'a Studio,
-    mlip: &'a MlipState,
+    mlip: ModelControls<'a>,
     width: f32,
     clipboard: Option<&'a GroupClipboard>,
     copied_atoms: Option<usize>,
@@ -1931,7 +1944,7 @@ fn studio_hint<'a>(
     .into()
 }
 
-fn semibold() -> Font {
+pub(super) fn semibold() -> Font {
     Font {
         weight: iced::font::Weight::Semibold,
         ..Font::with_name(reshiki::style::ui_font_family())

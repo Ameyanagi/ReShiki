@@ -38,6 +38,11 @@ This page explains the concepts both modes share. The other pages:
 Both modes call the same operations, so a `convert` on the command line makes
 the same file as `convert`, or `import` and `export`, over MCP.
 
+In builds with MLIP support, the CLI also offers
+[`download-model pet-oam-l`](agent-cli.md#download-model). This explicit
+command can contact Hugging Face and install weights in ReShiki’s application
+data folder. MCP has no download tool.
+
 ## Starting the server
 
 ```text

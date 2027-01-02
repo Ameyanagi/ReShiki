@@ -66,7 +66,15 @@ pub(super) fn spawn(command: &mut Command, limits: Limits, _persistent: bool) ->
                 }
             }
             #[cfg(target_os = "macos")]
-            install_lifetime_observer(parent, max_fd as i32, _persistent)?;
+            {
+                // Metal can append to an existing shared shader cache larger
+                // than this worker's file limit. Preserve the hard limit but
+                // let Metal handle EFBIG instead of killing the whole session.
+                if _persistent && libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+                install_lifetime_observer(parent, max_fd as i32, _persistent)?;
+            }
             Ok(())
         });
     }

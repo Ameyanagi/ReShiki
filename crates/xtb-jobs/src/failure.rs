@@ -32,6 +32,8 @@ pub enum Failure {
         /// Diagnostic from the worker client, which can include worker stderr.
         details: Option<String>,
     },
+    /// The evaluator cannot process a pair of nearly coincident atoms.
+    AtomOverlap(String),
     Other(String),
 }
 
@@ -58,7 +60,9 @@ impl fmt::Display for Failure {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Worker { reason, .. } => reason.fmt(f),
-            Self::Scf(message) | Self::Other(message) => f.write_str(message),
+            Self::Scf(message) | Self::AtomOverlap(message) | Self::Other(message) => {
+                f.write_str(message)
+            }
             Self::Crashed { summary, .. } => f.write_str(summary),
             Self::Element { z, by } => match by {
                 Some(method) => write!(f, "{} has no parameters for Z={z}", method.label()),

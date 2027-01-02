@@ -75,6 +75,9 @@ pub mod keyboard_drawing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod libreoffice;
 pub mod metafile;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod mlip_download;
 pub mod naming;
 #[cfg(not(any(windows, target_arch = "wasm32")))]
 pub(crate) mod native_process;

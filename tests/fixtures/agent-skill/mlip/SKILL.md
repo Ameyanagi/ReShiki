@@ -2,7 +2,7 @@
 name: "reshiki"
 description: "Draws, converts, renders and analyzes chemical structures and reaction schemes with the local ReShiki app (experimental agent API). Use when asked to lay out molecules or reactions from SMILES, convert MOL, RXN, CDXML, CDX, SMILES, InChI or ReShiki .rsk files to MOL, CDXML, SMILES, InChI, SVG, PDF or PNG, generate systematic names, compute formula, mass, logP or InChIKey, predict 1H or 13C NMR shifts and label them on the atoms, or produce a ReShiki .rsk drawing."
 license: "MIT OR Apache-2.0"
-compatibility: "Requires ReShiki 0.12.0 or later (experimental agent API). Runs offline."
+compatibility: "Requires ReShiki 0.12.0 or later (experimental agent API). Runs offline except for explicit model downloads."
 metadata:
   reshiki-version: "<app>"
   reshiki-operation-api: "2"
@@ -66,7 +66,9 @@ predict-nmr     Print predicted NMR shifts as one JSON line
 read-output     Print quantum chemistry job summaries and calculated values as one JSON line
 export-input    Write a quantum-chemistry input from an XYZ structure
 name            Print the systematic name of a structure
+download-model  Download and verify PET-OAM-L weights from Hugging Face
 simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
+crystal-search  Search for low-energy crystals at fixed, binary or ternary compositions
 ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
 pieces          Check or render equipment piece files
 info            Print versions, limits and formats as one JSON line
@@ -149,7 +151,7 @@ A Proposal is the JSON that `compose` lays out. [assets/proposal-schema.json](as
 - stdout carries only the result: a file, a text report, one JSON line, or one receipt line with --receipt. With -o FILE and no --receipt it stays empty, except render-orbital, which prints one JSON line after writing the image. Every JSON line except the raw schema and the `render-orbital` result carries `"experimental": true`.
 - Errors go to stderr as `reshiki: error: MESSAGE`, or `reshiki: error[CODE]: MESSAGE` when an operation failed, with its error code; usage errors as `reshiki: MESSAGE` and warnings as `reshiki: warning: MESSAGE`. A warning, such as an export's PNG size, does not mean the command failed.
 - After exit 2, fix the command line: `'/opt/reshiki/reshiki' --cli help COMMAND` shows each command's options. After exit 1, read the error line before you change the input or retry.
-- After exit 75, try a smaller input. `RESHIKI_AGENT_HEAP_MB` sets the ceiling in MiB, 256 to 16384 (default 2048); raise it only when the user agrees.
+- After exit 75, try a smaller input. `RESHIKI_AGENT_HEAP_MB` sets the ceiling in MiB, 256 to 16384 (default 2048, PET CLI auto 2048-8192). Raise it only when the user agrees.
 - An existing output file is kept and the command fails, unless `--force` is given.
 - MCP tool errors are `{error: {code, message, retryable}}`; a file error adds its reason, a bad argument its name and a stale edit the current revision. [references/limits-and-errors.md](references/limits-and-errors.md) lists the error codes, the file-error reasons and every limit.
 
@@ -159,7 +161,7 @@ A Proposal is the JSON that `compose` lays out. [assets/proposal-schema.json](as
 - Write files only where the user asked; previews may also go to a temporary folder.
 - Never pass `--force`, or `overwrite` true to `file_save`, unless the user asked to replace that file.
 - Do not grant folders or change the MCP configuration or ReShiki's agent-access.json yourself; ask the user.
-- ReShiki opens no network connection. The command line touches only the files a command names, and the MCP tools only files in granted folders.
+- Run `--cli download-model pet-oam-l` only when the user requests the weights. It downloads about 772 MB from Hugging Face into ReShiki's application data folder. Calculations run offline. MCP tools access files only in granted folders.
 
 ## Keep this skill current
 

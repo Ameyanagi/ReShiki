@@ -6,13 +6,15 @@ import { historicalTopics, movedRecords } from "./scripts/doc-topics.mjs";
 
 const calculationPages = [
   { label: "Calculate with xTB", slug: "guide/calculations" },
-  { label: "OrbMol and Orb-v3", slug: "guide/calculation-mlip" },
+  { label: "Machine learning potentials", slug: "guide/calculation-mlip" },
+  { label: "Crystal MLIP benchmarks", slug: "guide/calculation-benchmarks" },
   { label: "Frequencies", slug: "guide/calculation-frequencies" },
   { label: "Orbitals", slug: "guide/calculation-orbitals" },
   { label: "Conformer search", slug: "guide/calculation-conformers" },
   { label: "Transition states", slug: "guide/calculation-transition-states" },
   { label: "Gaussian, ORCA and GAMESS files", slug: "guide/calculation-files" },
   { label: "Command-line tutorial", slug: "developer/cli-calculations" },
+  { label: "Multi-model crystal search", slug: "developer/crystal-campaigns" },
   { label: "From scripts", slug: "guide/calculation-scripts" },
   { label: "From Python", slug: "guide/calculation-python" },
   { label: "How to cite", slug: "guide/calculation-citing" },
@@ -199,6 +201,7 @@ export default defineConfig({
                 "developer/agent-api",
                 "developer/agent-cli",
                 "developer/cli-calculations",
+                "developer/crystal-campaigns",
                 "developer/agent-reference",
                 "developer/agent-skill",
                 "developer/runtime-safety",
@@ -271,7 +274,7 @@ export default defineConfig({
             { label: "Expand generic structures", slug: "guide/generic-structures" },
           ],
         },
-        { label: "Calculations · xTB and OrbMol", items: calculationPages },
+        { label: "Calculations · xTB and MLIPs", items: calculationPages },
         {
           label: "AI",
           items: [

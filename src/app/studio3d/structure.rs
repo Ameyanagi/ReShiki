@@ -2315,6 +2315,7 @@ impl Structure {
                     scan_value: None,
                     scan_unit: None,
                     point_converged: None,
+                    pet_component_count: 0,
                     coords,
                     cell,
                     forces,
@@ -2437,7 +2438,7 @@ impl Structure {
     }
 }
 
-fn to_subscript(n: usize) -> String {
+pub(super) fn to_subscript(n: usize) -> String {
     n.to_string()
         .chars()
         .map(|c| match c {
@@ -2793,7 +2794,7 @@ impl Structure {
     }
 }
 
-fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
+pub(super) fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
     Atom3 {
         element: element.into(),
         adsorbate: false,

@@ -179,7 +179,7 @@ explains how the crates and modules fit together.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
 - `src/app/macos_menu.rs`: Native macOS menu bar specification, action dispatch, and event subscription.
-- `src/app/mlip.rs`: Machine Learning Potential (OrbMol / Orb-v3) management for Settings
+- `src/app/mlip.rs`: Machine learning potential management for Settings
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
 - `src/app/models3d/polyhedra.rs`: Coordination polyhedra choices for a crystal's 3D model (#1227).
@@ -271,6 +271,10 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/orbital/field.rs`: Build one signed molecular orbital on Studio's native background worker.
 - `src/app/studio3d/particles.rs`: Per-tab nanoparticle inputs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
+- `src/app/studio3d/phase.rs`: Read-only study of a single search report.
+- `src/app/studio3d/phase/chart.rs`: Barycentric projection shared by drawing, hover and hit testing.
+- `src/app/studio3d/phase/comparison.rs`: Attach a local stability.py report to the exact search that produced it.
+- `src/app/studio3d/phase/data.rs`: Import a single-model search and construct its sampled ternary diagram.
 - `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
 - `src/app/studio3d/solid.rs`: Directional coverage at the selected atom.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
@@ -527,6 +531,7 @@ explains how the crates and modules fit together.
 - `src/cli/compose.rs`: `reshiki --cli compose`
 - `src/cli/conformers.rs`: Search and export conformers using the desktop calculation pipeline.
 - `src/cli/convert.rs`: `reshiki --cli convert`
+- `src/cli/crystal_search.rs`: Run from a fresh directory so an interrupted search never overwrites a prior run.
 - `src/cli/cube.rs`: `calc --task orbitals --cube DIR`
 - `src/cli/export_input.rs`: Cartesian XYZ to quantum-chemistry input, without a drawing import.
 - `src/cli/host.rs`: The in-process `HeadlessHost` a CLI command runs on, called through `ToolHost::call` like `reshiki --mcp` calls it.
@@ -603,6 +608,7 @@ explains how the crates and modules fit together.
 - `src/libreoffice.rs`: Bounded subprocess protocol for the optional LibreOffice UNO extension.
 - `src/main.rs`
 - `src/metafile.rs`: Import EMF through a disposable native playback process on Windows.
+- `src/mlip_download.rs`: Explicit, digest-pinned downloads shared by Settings, Studio and the CLI.
 - `src/naming.rs`: Local deterministic name/structure conversion with native identity checks.
 - `src/naming/agent.rs`: Local naming for the agent's operation tools
 - `src/naming/browser.rs`: The browser sends the desktop worker's requests, as the `naming` job, to the editor's Web Worker (`packages/editor/src/worker.js`).
@@ -1284,6 +1290,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/line_icons.rs`: Line icons placed with the Icons tool.
 - `crates/model/src/linked_properties.rs`: Property captions linked to a molecule
 - `crates/model/src/materials3d.rs`: Geometry algorithms for molecules, crystals and surfaces
+- `crates/model/src/materials3d/ternary.rs`: Lower convex envelope for three-component crystal searches.
 - `crates/model/src/models3d.rs`: 3D models of structures (#386)
 - `crates/model/src/models3d/alignment.rs`
 - `crates/model/src/models3d/bridges.rs`: Readable editable projections of several hydrogens bridging a metal pair.
@@ -1432,6 +1439,7 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/optimizer/anc/diis.rs`: Accepted-point histories and coordinate transforms for shared DIIS proposals.
 - `crates/optimize/src/optimizer/constraints.rs`: Cartesian Wilson rows and an iterative minimum-norm SHAKE correction.
 - `crates/optimize/src/optimizer/coordinates.rs`: Free Cartesian coordinates and the instantaneous translation and rotation subspace.
+- `crates/optimize/src/optimizer/crystal.rs`: Sparse initial inverse Hessian for a periodic L-BFGS step.
 - `crates/optimize/src/optimizer/internal.rs`: Translation-rotation-internal coordinates for molecular RFO.
 - `crates/optimize/src/optimizer/internal/back_transform.rs`: Iterative back-transformation after Pulay & Fogarasi, J.
 - `crates/optimize/src/optimizer/internal/chart.rs`: Primitive values, their local differences and free-column Wilson rows.
@@ -1462,6 +1470,22 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/ts/recovery.rs`: Geometry-seeded and extra-mode saddle refinement.
 - `crates/optimize/src/ts/saddle.rs`: Partitioned rational-function saddle refinement.
 - `crates/optimize/src/ts/saddle_regressions.rs`: Analytic counterexamples for trust-model recovery and force-only acceptance.
+
+## reshiki-periodic-pairs
+
+- `crates/periodic-pairs/src/lib.rs`: Complete periodic image pairs for row-vector lattices.
+
+## reshiki-pet
+
+- `crates/pet/src/blas.rs`: Frozen linear layer and its input derivative, both row-major.
+- `crates/pet/src/cpu.rs`: Parallel FP32 CPU inference, using Accelerate on macOS and faer elsewhere.
+- `crates/pet/src/gpu.rs`: Apple Silicon Metal backend.
+- `crates/pet/src/graph.rs`: Fully periodic PET graph, with Cartesian vectors in Å and row lattice vectors.
+- `crates/pet/src/input.rs`: Packed, independent neighborhoods and the Cartesian chain rule.
+- `crates/pet/src/input/repeat.rs`: Repeated supercells can have many copies of exactly the same input.
+- `crates/pet/src/lib.rs`: Native, conservative PET-OAM-L v0.1.1 inference.
+- `crates/pet/src/program.rs`: The fixed PET-OAM-L v0.1.1 energy network and its input adjoint.
+- `crates/pet/src/weights.rs`: Read the single pinned PET checkpoint directly.
 
 ## reshiki-process-heap
 
@@ -1536,16 +1560,30 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
 - `crates/xtb-jobs/src/periodic.rs`: Native periodic drivers for direct and worker-backed potentials
-- `crates/xtb-jobs/src/periodic/fixed.rs`: Fixed-cell evaluators shared by single points and the MD integrator.
+- `crates/xtb-jobs/src/periodic/fixed.rs`: Direct periodic evaluators for single points, relaxation and dynamics.
 - `crates/xtb-jobs/src/periodic/mace.rs`: Direct MACE-MP-0b3 inference.
+- `crates/xtb-jobs/src/periodic/pet.rs`: Native conservative PET-OAM-L evaluation.
+- `crates/xtb-jobs/src/periodic/pet/batch.rs`: One model serves independent crystal relaxations.
 - `crates/xtb-jobs/src/periodic/polymer.rs`: Fixed-topology, explicit-H polymer MD for periodic PE, iPP and PET.
 - `crates/xtb-jobs/src/periodic/polymer/neighbors.rs`: Fractional cell bins.
 - `crates/xtb-jobs/src/periodic/polymer/parameters.rs`: Selected OPLS-AA constants and assignments for the polymer examples.
+- `crates/xtb-jobs/src/periodic/search_worker.rs`: Keep weights resident across cells, reopening Orb when the ordered nuclei change.
 - `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
 - `crates/xtb-jobs/src/run.rs`: A calculation job and its result, shared by the editor and worker.
 - `crates/xtb-jobs/src/run/solver.rs`: Drive one open molecule through every optimization and final evaluation.
 - `crates/xtb-jobs/src/run/transport.rs`: Private editor-to-worker report format.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
+- `crates/xtb-jobs/src/search.rs`: Zero-pressure crystal search.
+- `crates/xtb-jobs/src/search/campaign.rs`: Two independent searches, followed by primary-model relaxation of every secondary minimum.
+- `crates/xtb-jobs/src/search/composition.rs`
+- `crates/xtb-jobs/src/search/diversity.rs`: Diversity within one fixed atom list.
+- `crates/xtb-jobs/src/search/geometry.rs`: Fixed-composition proposals.
+- `crates/xtb-jobs/src/search/hull.rs`: Lower convex envelopes of the sampled energies, all in eV per atom.
+- `crates/xtb-jobs/src/search/matching.rs`: Compare periodic structures independently of their origins and lattice bases.
+- `crates/xtb-jobs/src/search/restack.rs`: Build new stacking sequences from smaller cells discovered in the same search.
+- `crates/xtb-jobs/src/search/schedule.rs`: Allocate batches on the basis of this run alone.
+- `crates/xtb-jobs/src/search/space_group.rs`: Sample primitive space-group orbits without prescribing structures.
+- `crates/xtb-jobs/src/search/workers.rs`: A worker session is thread-affine.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
 - `crates/xtb-jobs/src/warm.rs`: Warm ML Potential workers reused across consecutive jobs.
 - `crates/xtb-jobs/src/wh.rs`: Rigid Woodward–Hoffmann teaching scans from a mapped drawing.

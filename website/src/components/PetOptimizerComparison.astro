@@ -1,0 +1,162 @@
+---
+import data from "../data/crystal-mlip-m4.json";
+
+const methods = [
+  ["lbfgs", "L-BFGS"],
+  ["adaptive", "Adaptive switch"],
+  ["fixed30", "Switch at 30"],
+  ["anc", "ANC-RFO"],
+] as const;
+const { validation, development } = data.fixed_cell;
+const example = data.fixed_cell.example;
+const groups = [
+  { name: "Validation", sample: validation },
+  { name: "Development", sample: development },
+];
+const count = (n: number) => n.toLocaleString("en-US");
+const signed = (n: number) => (n > 0 ? "+" : "") + n.toFixed(4).replace("-", "−");
+---
+<div class="ion-compare not-content">
+  <label hidden>Input set
+    <select>
+      {groups.map(({ name, sample }, index) => (
+        <option value={index}>{name} · {sample.inputs} cells</option>
+      ))}
+    </select>
+  </label>
+  <div class="legend">
+    <span>Model calls</span>
+    <span><i></i> Input and accepted</span>
+    <span><i class="extra"></i> Extra trials</span>
+  </div>
+  <div aria-live="polite">
+    {groups.map(({ name, sample }) => {
+      const top = Math.max(...methods.map(([id]) => sample.totals[id].evaluations));
+      return (
+        <section>
+          <strong class="fallback">{name} · {sample.inputs} cells</strong>
+          {methods.map(([id, label]) => {
+            const row = sample.totals[id];
+            return (
+              <div class="method">
+                <strong>{label}</strong>
+                <div class="track" aria-hidden="true">
+                  <i style={{ width: (100 * (row.evaluations - row.extra) / top) + "%" }}></i>
+                  <i class="extra" style={{ width: (100 * row.extra / top) + "%" }}></i>
+                </div>
+                <b>{count(row.evaluations)}</b>
+                <div class="meta">
+                  <span>{row.seconds.toFixed(1)} s</span>
+                  <span>{row.converged}/{sample.inputs} converged</span>
+                  <span>{count(row.extra)} extra trials</span>
+                </div>
+              </div>
+            );
+          })}
+          <details>
+            <summary>Did they reach the same minimum?</summary>
+            <p>Compare with adaptive switching for each input that converged in both runs. The energy band is ±1 meV/atom. A small energy difference alone cannot establish structural equivalence.</p>
+            <div class="scroll">
+              <table>
+                <thead><tr><th>Method</th><th>Lower</th><th>Within band</th><th>Higher</th><th>Both converged</th></tr></thead>
+                <tbody>
+                  {methods.filter(([id]) => id !== "adaptive").map(([id, label]) => {
+                    const r = sample.totals[id];
+                    return <tr><th scope="row">{label}</th><td>{r.lower_by_1_mev}</td><td>{r.common - r.lower_by_1_mev - r.higher_by_1_mev}</td><td>{r.higher_by_1_mev}</td><td>{r.common}</td></tr>
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+      );
+    })}
+  </div>
+  <p>One warm-up per cell. Times and calls sum the per-cell medians of {validation.repeats} runs. Failed runs count toward cost. Each cell must converge in every repeat to count as converged.</p>
+  <details>
+    <summary>Follow the 32-atom AuPdO₂ example</summary>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Method</th><th>Switch</th><th>Calls</th><th>Time (s)</th><th>ΔE (meV/atom)</th><th>RMS (Å)</th></tr></thead>
+        <tbody>
+          {methods.map(([id, label]) => {
+            const r = example.methods[id];
+            return (
+              <tr>
+                <th scope="row">{label}</th>
+                <td>{r.switches[0] ?? "—"}</td><td>{count(r.evaluations)}</td><td>{r.seconds.toFixed(2)}</td>
+                <td>{r.delta_mev_atom === null ? "—" : signed(r.delta_mev_atom)}</td>
+                <td>{r.rms_ang?.toFixed(3) ?? "—"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+    <p>Switch counts accepted steps before the first L-BFGS trial. Zero means L-BFGS started immediately. ΔE and the nearest-image RMS displacement compare final atoms by index with the adaptive endpoint.</p>
+    <p>In this elongated development cell, an O₂ pair finishes outside interaction range of the rest of the cell in both switching runs. It can move with almost no energy change. This example illustrates why the final structure matters.</p>
+    <a href="/examples/crystals/au-pd-o-32.extxyz" download>Download the starting geometry</a>
+  </details>
+</div>
+<script>
+  for (const view of document.querySelectorAll<HTMLElement>(".ion-compare")) {
+    const select = view.querySelector("select")!;
+    const update = () => {
+      view.querySelectorAll("section").forEach((section, i) => {
+        section.hidden = i !== select.selectedIndex;
+      });
+    };
+    view.querySelector("label")!.hidden = false;
+    view.classList.add("interactive");
+    select.addEventListener("change", update);
+    update();
+  }
+</script>
+<style>
+  .ion-compare {
+    --fill: var(--sl-color-text-accent);
+    --trials: var(--sl-color-orange);
+    color: var(--sl-color-white);
+    font-variant-numeric: tabular-nums;
+    padding: 1rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.875rem;
+    font-size: .925rem;
+    line-height: 1.5;
+  }
+  select {
+    color: inherit;
+    font: inherit;
+    margin-inline-start: .35rem;
+    padding: .35rem;
+    max-width: 100%;
+    background: var(--sl-color-bg);
+    border: 1px solid var(--sl-color-gray-4);
+    border-radius: .4rem;
+  }
+  .interactive .fallback, [hidden] { display: none; }
+  .method { border-top: 1px solid var(--sl-color-hairline); display: grid; grid-template-columns: 8rem 1fr 3.5rem; align-items: center; gap: .25rem .6rem; padding: .65rem 0; }
+  .track { display: flex; background: var(--sl-color-gray-6); border-radius: .2rem; height: .82rem; overflow: hidden; }
+  i { display: block; background: var(--fill); }
+  i.extra { background: var(--trials); }
+  .legend, .meta, p { color: var(--sl-color-gray-2); font-size: .82rem; }
+  .legend, .meta { display: flex; align-items: center; gap: .25rem 1rem; flex-wrap: wrap; }
+  .legend { margin: .9rem 0; }
+  .legend i { display: inline-block; margin-right: .25rem; width: .65rem; height: .65rem; border-radius: .14rem; }
+  .meta { grid-column: 2 / -1; }
+  b { text-align: right; }
+  details { border-top: 1px solid var(--sl-color-hairline); padding-top: .65rem; }
+  summary { color: var(--fill); font-weight: 600; cursor: pointer; }
+  p { margin-block: .75rem; }
+  .scroll { overflow-x: auto; }
+  table { margin-block: .75rem; border-collapse: collapse; width: 100%; font-size: .81rem; }
+  th, td { text-align: right; white-space: nowrap; border-bottom: 1px solid var(--sl-color-gray-5); padding: .45rem .35rem; }
+  th:first-child { text-align: left; }
+  @media (max-width: 32rem) {
+    .method { grid-template-columns: 1fr auto; gap: .45rem; }
+    .track { grid-column: 1/-1; grid-row: 2; }
+    .meta { grid-column: 1/-1; gap: .1rem .65rem; }
+    b { grid-column: 2; grid-row: 1; }
+    select { margin: .25rem 0 0; display: block; }
+  }
+</style>

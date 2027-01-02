@@ -18,6 +18,7 @@ pub struct CatalogEntry {
     pub variant: &'static str,
     pub short_label: &'static str,
     pub filename: &'static str,
+    pub base_url: &'static str,
     pub size_bytes: u64,
     /// Lowercase hex SHA-256 of the verified release asset.
     /// Every curated catalog entry must pin a digest so downloads are verified
@@ -34,6 +35,7 @@ pub struct CatalogEntry {
 
 pub const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
+        base_url: DEFAULT_CATALOG_BASE_URL,
         id: "orbmol-v2-fp16",
         name: "OrbMol-v2",
         variant: "Compact FP16 weights",
@@ -50,6 +52,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         license: "Apache-2.0",
     },
     CatalogEntry {
+        base_url: DEFAULT_CATALOG_BASE_URL,
         id: "orbmol-v2",
         name: "OrbMol-v2",
         variant: "Full FP32 weights",
@@ -66,6 +69,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         license: "Apache-2.0",
     },
     CatalogEntry {
+        base_url: DEFAULT_CATALOG_BASE_URL,
         id: "orb-v3-conservative-20-omat",
         name: "Orb-v3 Conservative",
         variant: "OMat",
@@ -88,7 +92,7 @@ impl CatalogEntry {
         let base = std::env::var("RESHIKI_MLIP_CATALOG_BASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_CATALOG_BASE_URL.to_owned());
+            .unwrap_or_else(|| self.base_url.to_owned());
         format!("{}/{}", base.trim_end_matches('/'), self.filename)
     }
 

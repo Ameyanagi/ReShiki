@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import build_macos_app
 import build_release
 import check_runtime_dependencies as runtime
 
@@ -22,6 +23,70 @@ ETHANOL = json.dumps({"analysis": {"formula": "C2H6O", "smiles": "CCO"}})
 
 
 class NativeRuntimeTests(unittest.TestCase):
+    def test_manual_mac_bundle_uses_the_built_features_for_license_notices(self):
+        with (
+            patch.object(sys, "argv", ["build_macos_app.py", "--release", "--xtb"]),
+            patch("build_macos_app.platform.system", return_value="Darwin"),
+            patch("build_macos_app.host_target", return_value="aarch64-apple-darwin"),
+            patch("build_macos_app.run") as build,
+            patch("build_macos_app.mac_bundle") as bundle,
+        ):
+            build_macos_app.main()
+        args = build.call_args.args[0]
+        self.assertEqual(args[args.index("--features") + 1], "xtb")
+        self.assertEqual(bundle.call_args.kwargs["features"], ("xtb",))
+
+    def test_release_keeps_pet_weights_outside_the_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            resources = package / "ReShiki.app/Contents/Resources"
+            resources.mkdir(parents=True)
+            for name in ("pet-oam-l-v0.1.1.ckpt", "model.CKPT", "weights.safetensors"):
+                with self.subTest(name=name):
+                    checkpoint = resources / name
+                    checkpoint.touch()
+                    with self.assertRaisesRegex(ValueError, "ML potential weights"):
+                        runtime.verify_payload(package)
+                    checkpoint.unlink()
+
+    def test_pet_check_reaches_the_native_reader_with_no_download_or_helper(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / "reshiki"
+            binary.touch()
+
+            def run(command, **kwargs):
+                environment = kwargs["env"]
+                self.assertEqual(command[:2], [binary.resolve(), "--cli"])
+                self.assertNotIn("RESHIKI_PET_PYTHON", environment)
+                self.assertNotIn("RESHIKI_PET_SITE_REUSE", environment)
+                self.assertFalse(any(Path(environment["PATH"]).iterdir()))
+                checkpoint = Path(environment["RESHIKI_PET_MODEL"])
+                self.assertEqual(checkpoint.parent, kwargs["cwd"])
+                self.assertEqual(checkpoint.stat().st_size, 0)
+                if command[2] == "help":
+                    return subprocess.CompletedProcess(command, 0, "download-model pet-oam-l", "")
+                self.assertEqual(command[2], "simulate")
+                self.assertTrue(command[3].is_file())
+                self.assertIn("pet-oam-l", command)
+                return subprocess.CompletedProcess(command, 1, "", message)
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "RESHIKI_PET_MODEL": "user",
+                        "RESHIKI_PET_PYTHON": "python",
+                        "RESHIKI_PET_SITE_REUSE": "bad",
+                    },
+                ),
+                patch("check_runtime_dependencies.subprocess.run", side_effect=run),
+            ):
+                message = "Expected the official pet-oam-l-v0.1.1.ckpt file size"
+                runtime.verify_pet_cli(binary)
+                message = "No such worker"
+                with self.assertRaisesRegex(ValueError, "PET reader"):
+                    runtime.verify_pet_cli(binary)
+
     def test_both_launches_disable_python_uv_checkout_and_external_helper(self):
         with tempfile.TemporaryDirectory() as temporary:
             package = Path(temporary)
@@ -196,6 +261,7 @@ class NativeRuntimeTests(unittest.TestCase):
                 patch("build_release.verify_inchi_worker"),
                 patch("build_release.verify_xtb_worker") as xtb,
                 patch("build_release.verify_xtb_cli"),
+                patch("build_release.verify_pet_cli") as pet,
                 patch(
                     "build_release.verify_runtime", side_effect=lambda *_: order.append("runtime")
                 ) as check,
@@ -209,6 +275,7 @@ class NativeRuntimeTests(unittest.TestCase):
             ):
                 build_release.verify_archive(archive, signed=True)
             signature.assert_called_once()
+            pet.assert_called_once_with(signature.call_args.args[0] / "Contents/MacOS/reshiki")
             xtb.assert_called_once_with(
                 signature.call_args.args[0] / "Contents/MacOS/reshiki", metadata
             )

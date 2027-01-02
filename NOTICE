@@ -23,6 +23,7 @@ of adaptations, copyright notices, and license texts are recorded in:
   licenses/oklab/          Public-domain perceptual color conversion matrices
   licenses/iced/           Canvas glyph rendering adaptation and patched Iced crates (MIT)
   licenses/vesta-colors/   VESTA element colours via pymatgen (MIT)
+  licenses/spglib/         Primitive space-group operations (BSD-3-Clause)
   licenses/tabler-icons/   Tabler Icons outline library (MIT)
   licenses/liberation-fonts/ Liberation Sans, the bundled Arial fallback (OFL-1.1)
   licenses/dejavu-fonts/   Interface symbols from DejaVu Sans in the browser build (Bitstream Vera)
@@ -103,6 +104,12 @@ the model weights separately. The source revisions and scientific
 attributions are in native/mace/NOTICES.txt. The release notices include
 both projects' MIT and Apache-2.0 texts, the Cephes BSD-3-Clause and
 sse_mathfun zlib notices, and e3nn-core's scientific data sources.
+
+PET-OAM-L is optional. The native evaluator follows UPET and metatrain.
+See crates/pet/NOTICE for their attribution and BSD-3-Clause terms. Users download
+the PET-OAM-L v0.1.1 checkpoint separately from
+https://huggingface.co/lab-cosmo/upet (BSD-3-Clause). Neither the checkpoint
+nor Python dependencies are bundled.
 
 On Linux, the MIT crates wayland-protocols-plasma and wayland-protocols-misc
 generate Wayland bindings from KDE protocol descriptions licensed

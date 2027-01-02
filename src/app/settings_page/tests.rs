@@ -1615,6 +1615,9 @@ fn mlip_settings_groups_are_searchable_confirm_default_removal_and_preserve_mode
         ("low-memory", "Low-memory gradients"),
         ("orbitals", "Orbitals, ESP & bond orders from xTB"),
         ("orbmol", "Default model"),
+        ("orb-v3", "Default model"),
+        #[cfg(any(feature = "xtb", feature = "mlip"))]
+        ("pet-oam-l", "Default model"),
     ] {
         let words = vec![query.to_owned()];
         let mut matches = Vec::new();

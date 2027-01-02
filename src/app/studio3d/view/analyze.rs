@@ -31,7 +31,12 @@ pub(super) fn analyze_page(studio: &Studio) -> Element<'_, Action> {
             "Analyzing working structure",
         ));
     }
-    page.push(section_card_lazy(
+    page.push(
+        full_button("Open ternary search results…", 12., [7, 8])
+            .style(secondary)
+            .on_press(Action::ImportFile),
+    )
+    .push(section_card_lazy(
         studio,
         "Molecular & Steric Descriptors",
         || descriptors_card(studio),

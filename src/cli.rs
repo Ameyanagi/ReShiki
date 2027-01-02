@@ -40,6 +40,8 @@ mod compose;
 #[cfg(feature = "xtb")]
 mod conformers;
 mod convert;
+#[cfg(any(feature = "xtb", feature = "mlip"))]
+mod crystal_search;
 #[cfg(feature = "xtb")]
 mod cube;
 mod export_input;
@@ -103,6 +105,20 @@ const USAGE_PREFIX: &str = "reshiki: ";
 
 /// A command line [`parse`] accepted, for [`run`].
 pub struct Parsed(Command);
+
+impl Parsed {
+    /// Whether the command may need an in-process PET activation workspace.
+    pub fn uses_pet(&self) -> bool {
+        cfg!(any(feature = "xtb", feature = "mlip"))
+            && match &self.0 {
+                Command::Simulate(job) => job.model == "pet-oam-l",
+                Command::CrystalSearch(job) => {
+                    job.model == "pet-oam-l" || job.also_model == Some("pet-oam-l")
+                }
+                _ => false,
+            }
+    }
+}
 
 /// Parses the tokens after `--cli` before anything is read or run. A usage
 /// error, including a missing command, is written to `err` and returned as
@@ -199,7 +215,22 @@ async fn run_command(
         Command::Skill(skill) => skill::run(skill, out),
         Command::Info => info(out, err).await,
         Command::Version => version(out).map_err(CliError::Stdout),
+        #[cfg(any(feature = "xtb", feature = "mlip"))]
+        Command::DownloadModel => download_model(out).await,
         Command::Simulate(command) => simulate::run(command, out, err),
+        Command::CrystalSearch(command) => {
+            #[cfg(any(feature = "xtb", feature = "mlip"))]
+            {
+                crystal_search::run(command, out, err)
+            }
+            #[cfg(not(any(feature = "xtb", feature = "mlip")))]
+            {
+                let _ = command;
+                Err(CliError::Failed(
+                    "crystal-search requires a build with MLIP support".into(),
+                ))
+            }
+        }
         Command::Calc(command) => {
             #[cfg(feature = "xtb")]
             {
@@ -337,6 +368,28 @@ async fn run_command(
             Ok(FAILURE)
         }
     }
+}
+
+#[cfg(any(feature = "xtb", feature = "mlip"))]
+async fn download_model(out: &mut dyn Write) -> Result<(), CliError> {
+    use crate::mlip_download::{PET, PET_OVERRIDE_WARNING, install_pet, pet_override};
+
+    // The synchronous installer owns its own network runtime.
+    let path = tokio::task::spawn_blocking(install_pet)
+        .await
+        .map_err(|error| CliError::Failed(format!("Model download task failed: {error}")))?
+        .map_err(CliError::Failed)?;
+    let mut receipt = Map::from_iter([
+        ("model".into(), json!(PET.id)),
+        ("path".into(), json!(path.to_string_lossy())),
+        ("weights_sha256".into(), json!(PET.sha256)),
+        ("bytes".into(), json!(PET.size_bytes)),
+        ("license".into(), json!(PET.license)),
+    ]);
+    if pet_override().is_some() {
+        receipt.insert("warning".into(), json!(PET_OVERRIDE_WARNING));
+    }
+    writeln!(out, "{}", labelled(receipt)).map_err(CliError::Stdout)
 }
 
 fn version(out: &mut dyn Write) -> std::io::Result<()> {

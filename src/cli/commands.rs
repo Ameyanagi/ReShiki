@@ -1,7 +1,7 @@
 //! The command grammar and help text for `reshiki --cli`.
 use super::{
     ERROR_PREFIX, FAILURE, SUCCESS, USAGE, USAGE_PREFIX, WARNING_PREFIX, edition_help,
-    heap::{DEFAULT_HEAP_MIB, HEAP_MIB, HEAP_VARIABLE},
+    heap::{DEFAULT_HEAP_MIB, HEAP_MIB, HEAP_VARIABLE, PET_MAX_AUTO_HEAP_MIB},
     input_formats, io,
     mcp_usage::{HEAP_MEANING, HEAP_UNIT, heap_environment_help},
     output_formats, render_formats,
@@ -622,20 +622,34 @@ const NAME: CommandSpec = CommandSpec {
     body: name_help,
 };
 
+const DOWNLOAD_MODEL: CommandSpec = CommandSpec {
+    name: "download-model",
+    summary: "Download and verify PET-OAM-L weights from Hugging Face",
+    usage: "reshiki --cli download-model pet-oam-l",
+    options: &[],
+    tools: &[],
+    operand: Some(Operand {
+        name: "MODEL",
+        help: "Only pet-oam-l is supported. The official download is about 772 MB.",
+        sets: None,
+    }),
+    body: download_model_help,
+};
+
 const SIMULATE: CommandSpec = CommandSpec {
     name: "simulate",
     summary: "Run molecular or periodic simulations with an ML potential, Polymer FF or xTB",
     usage: "reshiki --cli simulate FILE.xyz --model MODEL
-    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md] [--batch]
     [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
-    [--steps N] [--convergence normal|tight]
+    [--steps N] [--convergence normal|tight] [--optimizer auto|anc|fixed30|adaptive|lbfgs]
     [--temperature K|--temperature-schedule STEP:K,...]
     [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]",
     options: &[
         OptionSpec {
             flag: "--model",
             value: Some("MODEL"),
-            help: "orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, polymer-ff or, with xTB, gfn2, gfnff or gxtb.",
+            help: "orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, pet-oam-l, polymer-ff or, with xTB, gfn2, gfnff or gxtb.",
             ..QC_OPTION
         },
         OptionSpec {
@@ -643,6 +657,12 @@ const SIMULATE: CommandSpec = CommandSpec {
             value: Some("TASK"),
             help: "Choose energy (default), gradient, optimize, cell-optimize, frequencies or md.",
             default: Some(|| json!("energy")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--batch",
+            value: None,
+            help: "Evaluate all periodic frames with MACE, PET-OAM-L or Orb OMat (energy only).",
             ..QC_OPTION
         },
         OptionSpec {
@@ -655,12 +675,12 @@ const SIMULATE: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--threads",
             value: Some("N"),
-            help: "CPU threads from 1 to 64. Defaults to the available count up to 8.",
+            help: "CPU threads from 1 to 64. Defaults to the available count up to 8. Omit for MACE, PET-OAM-L and polymer-ff.",
             ..QC_OPTION
         },
         CHARGE_OPTION,
         OptionSpec {
-            help: "Unpaired electrons. Defaults to the lowest spin for the electron count.",
+            help: "Unpaired electrons. Defaults to the lowest spin for the electron count, or zero for MACE and PET-OAM-L.",
             ..UHF_OPTION
         },
         OptionSpec {
@@ -674,6 +694,13 @@ const SIMULATE: CommandSpec = CommandSpec {
             value: Some("LEVEL"),
             help: "With --task optimize, use normal (default) or tight convergence.",
             default: Some(|| json!("normal")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--optimizer",
+            value: Some("METHOD"),
+            help: "PET-OAM-L fixed-cell optimize only. Use auto, anc (ANC-RFO throughout), fixed30 or adaptive (ANC-RFO to L-BFGS), or lbfgs from the start.",
+            default: Some(|| json!("auto")),
             ..QC_OPTION
         },
         OptionSpec {
@@ -723,6 +750,151 @@ const SIMULATE: CommandSpec = CommandSpec {
         sets: None,
     }),
     body: simulate_help,
+};
+
+pub(super) const CRYSTAL_SEARCH_MODEL: &str = "orb-v3-conservative-20-omat";
+const CRYSTAL_SEARCH: CommandSpec = CommandSpec {
+    name: "crystal-search",
+    summary: "Search for low-energy crystals at fixed, binary or ternary compositions",
+    usage: "reshiki --cli crystal-search
+    (--formula FORMULA [--formula-units N,...] | --elements A,B[,C] [--max-atoms N])
+    [--model MODEL] [--also-model MODEL] [--device auto|cpu|gpu] [--workers N]
+    [--population N] [--max-relaxations-per-size N] [--steps N] [--seed N]
+    [--random-only | --explore] [--space-groups]
+    [--grow-to N [--restack]] [--budget N] [--live] --out DIR",
+    options: &[
+        OptionSpec {
+            flag: "--formula",
+            value: Some("FORMULA"),
+            help: "Search one composition, e.g. Si or NaCl. Limit each cell to 256 atoms.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--formula-units",
+            value: Some("N,..."),
+            help: "With --formula, try up to 16 distinct positive counts per cell (default 1).",
+            default: Some(|| json!([1])),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--elements",
+            value: Some("A,B[,C]"),
+            help: "Search two or three elements including pure phases, e.g. Na,Cl or Li,Al,O.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--max-atoms",
+            value: Some("N"),
+            help: "Set the atom limit per cell to 2–12 for binary or 3–12 for ternary (default 4).",
+            default: Some(|| json!(4)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--model",
+            value: Some("MODEL"),
+            help: "Use orb-v3-conservative-20-omat (default), mace-mp-0b3 (Apple Silicon Metal) or pet-oam-l (native Rust).",
+            default: Some(|| json!(CRYSTAL_SEARCH_MODEL)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--also-model",
+            value: Some("MODEL"),
+            help: "Search independently with a different model and relax its retained candidates again with --model.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--device",
+            value: Some("DEVICE"),
+            help: "Choose auto (default), cpu or gpu for the primary model. MACE requires Metal.",
+            default: Some(|| json!("auto")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--workers",
+            value: Some("N"),
+            help: "Use 1 to 8 parallel relaxation workers. PET Metal defaults to a shared batch sized for the largest cell. Other backends default to 1.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--population",
+            value: Some("N"),
+            help: "Population size from 2 to 256 (default 12).",
+            default: Some(|| json!(12)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--max-relaxations-per-size",
+            value: Some("N"),
+            help: "Attempt 1 to 10000 relaxations per exact composition and atom count (default 48).",
+            default: Some(|| json!(48)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--steps",
+            value: Some("N"),
+            help: "Maximum steps per relaxation from 1 to 2000 (default 300).",
+            default: Some(|| json!(300)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--seed",
+            value: Some("N"),
+            help: "Unsigned 64-bit random seed (default 42).",
+            default: Some(|| json!(42)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--grow-to",
+            value: Some("N"),
+            help: "Double the smallest cell per composition up to N atoms (maximum 256) and inherit structures. Enables --explore.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--restack",
+            value: None,
+            help: "With --grow-to, try half-turns and translations of a repeat or join compatible smaller cells.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--budget",
+            value: Some("N"),
+            help: "Adaptively share N attempts across cells after one initial population each. The per-size cap still applies.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--live",
+            value: None,
+            help: "Write live.html for each search to watch and replay its rankings.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--space-groups",
+            value: None,
+            help: "Sample space groups for some starting structures. Enables --explore. Relaxation is unconstrained.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--explore",
+            value: None,
+            help: "Mix in more lattice families and choose structurally diverse parents.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--random-only",
+            value: None,
+            help: "Generate fresh random candidates throughout the search. Disable evolution.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--out",
+            value: Some("DIR"),
+            help: "Write results to a new directory (required).",
+            ..QC_OPTION
+        },
+    ],
+    tools: &[],
+    operand: None,
+    body: crystal_search_help,
 };
 
 const CALCULATE: CommandSpec = CommandSpec {
@@ -1562,7 +1734,9 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     READ_OUTPUT,
     EXPORT_INPUT,
     NAME,
+    DOWNLOAD_MODEL,
     SIMULATE,
+    CRYSTAL_SEARCH,
     CALC,
     TS,
     SCHEME,
@@ -1590,7 +1764,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     EXPORT_INPUT,
     NAME,
     #[cfg(feature = "mlip")]
+    DOWNLOAD_MODEL,
+    #[cfg(feature = "mlip")]
     SIMULATE,
+    #[cfg(feature = "mlip")]
+    CRYSTAL_SEARCH,
     #[cfg(feature = "mlip")]
     TS,
     PIECES,
@@ -1683,7 +1861,9 @@ pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
         (
             "environment".into(),
             json!([{
-                "name": HEAP_VARIABLE, "meaning": HEAP_MEANING, "unit": HEAP_UNIT,
+                "name": HEAP_VARIABLE, "meaning": if COMMANDS.contains(&SIMULATE) {
+                    format!("{HEAP_MEANING} (PET defaults to half the available memory, bounded to {DEFAULT_HEAP_MIB}-{PET_MAX_AUTO_HEAP_MIB} MiB)")
+                } else { HEAP_MEANING.to_owned() }, "unit": HEAP_UNIT,
                 "min": HEAP_MIB.start(), "max": HEAP_MIB.end(), "default": DEFAULT_HEAP_MIB,
                 "invalid_exit": USAGE,
             }]),
@@ -1719,6 +1899,12 @@ pub(in crate::cli) fn overview_for(commands: &[CommandSpec]) -> String {
         text.push_str(&format!("  {:width$}  {}\n", spec.name, spec.summary));
     }
     let (options_rule, stdout) = contracts(commands);
+    let mut environment = heap_environment_help();
+    if commands.contains(&SIMULATE) {
+        environment.push_str(&format!(
+            "  PET defaults to half the available memory, bounded to {DEFAULT_HEAP_MIB}-{PET_MAX_AUTO_HEAP_MIB} MiB.\n"
+        ));
+    }
     let end = format!(
         "\n\
 {options_rule}
@@ -1749,7 +1935,6 @@ redirect the output, for example `reshiki --cli info > info.json`.
 
 Documentation: {GUIDE_URL}
 ",
-        environment = heap_environment_help(),
     );
     text.push_str(&end);
     text
@@ -1944,15 +2129,52 @@ fn analyze_help() -> String {
     format!("Usage: {}\n\n{ANALYZE_HELP}", ANALYZE.usage)
 }
 
+fn download_model_help() -> String {
+    format!(
+        "Usage: {}
+
+Download the official PET-OAM-L checkpoint from Hugging Face (about 772 MB)
+and verify its SHA-256 digest before installing it in ReShiki's mlip-models
+directory. A matching file is reused offline. A different file is left intact
+and the command fails. No Python interpreter is required.
+
+Print one JSON receipt with model, path, weights_sha256, bytes and license.
+A warning indicates when RESHIKI_PET_MODEL overrides the downloaded file.
+Neither simulate nor crystal-search downloads weights automatically.\n",
+        DOWNLOAD_MODEL.usage
+    )
+}
+
+const PET_SETUP: &str =
+    "The native Rust engine reshiki-pet uses the local pet-oam-l-v0.1.1.ckpt file.
+Run reshiki --cli download-model pet-oam-l to install it from Hugging Face
+(about 772 MB) or set RESHIKI_PET_MODEL to its local path. Auto selects
+Metal on Apple Silicon and CPU elsewhere. Set RESHIKI_PET_DEVICE to cpu or
+metal (mps is an alias). An explicit --device cpu or --device gpu takes
+precedence. PET GPU calculations require Apple Silicon.
+PET can reuse exactly repeated sites in a periodic cell. Set
+RESHIKI_PET_SITE_REUSE=0 for a full-cell run. Single-frame energy and
+gradient results include network_sites, the number of centers evaluated.
+The PET CLI heap defaults to half the available memory, bounded to 2-8 GiB.
+RESHIKI_AGENT_HEAP_MB overrides it. Metal buffers have a separate device limit.";
+
 fn simulate_help() -> String {
     format!(
-        "Usage: {}\n\nRead the first .xyz or .extxyz frame in angstroms. Periodic models include
-orb-v3-conservative-20-omat, mace-mp-0b3 (Apple Silicon Metal) and polymer-ff
-(experimental CPU model for explicit-H PE, iPP and PET). The last two require
-a Lattice and support energy, gradient and md. Omit --threads for these models.
-Use Orb-v3 for fixed-cell relaxation with optimize or
-cell-optimize to relax the atoms and cell. Frequencies use the input molecular
+        "Usage: {}\n\nRead the first .xyz or .extxyz frame in angstroms by default. With --batch,
+MACE, PET-OAM-L or Orb OMat returns one energy per frame in input order. Each
+frame needs its own Lattice and can have a different composition.
+
+Use Orb-v3 OMat, MACE or PET-OAM-L for fixed-cell relaxation with optimize
+or cell-optimize to relax the atoms and cell. Polymer FF is an experimental
+CPU model for explicit-H PE, iPP and PET polymers. It supports energy,
+gradient and md. MACE, PET-OAM-L and polymer-ff require a neutral periodic
+cell with a Lattice and zero unpaired electrons. Omit --threads for these
+models. MACE requires Apple Silicon Metal. Frequencies use the input molecular
 geometry. Langevin MD uses friction 0.01 per fs.
+
+{PET_SETUP}
+PET manages parallelism automatically and omits threads from its JSON output.
+PET energy skips derivatives. Use --task gradient for forces and stress.
 
 Print one JSON line including the backend, energy in eV, steps and frame count.
 Gradient results include forces in eV/angstrom. Check converged after relaxation.
@@ -1960,6 +2182,54 @@ Gradient results include forces in eV/angstrom. Check converged after relaxation
 {}",
         SIMULATE.usage,
         option_help(&SIMULATE, 20)
+    )
+}
+
+fn crystal_search_help() -> String {
+    format!(
+        "Usage: {}\n\nInstall Orb-v3 OMat, MACE-MP-0b3 or PET-OAM-L. The search relaxes periodic
+cells and ranks converged candidates by predicted energy per atom within each
+composition. Each exact composition and atom count gets its own budget.
+Failed proposals and relaxations count toward that budget.
+
+The population size and remaining attempts limit how many workers can run at
+once. By default PET Metal fits up to 8 independent optimizers into a
+128-atom batch based on the largest cell. Each search in a two-model
+campaign selects its own default. Pass --workers 1 to run serially.
+
+For a fixed formula, choose the number of formula units per cell.
+  reshiki --cli crystal-search --formula Si --formula-units 2,4,8 --out si
+
+In larger cells, --restack uses part of the first generation to try new
+stacking arrangements. It keeps independent starts and the same budget.
+  reshiki --cli crystal-search --formula AuPdO2 --grow-to 16 --explore --restack --out au-pd-o2
+
+{PET_SETUP}
+
+With --also-model, install both selected models. Each search gets the full
+attempt budget. The secondary search uses Orb on CPU, MACE on Metal or PET
+on auto. Only primary-model energies enter the combined ranking and hull.
+  reshiki --cli crystal-search --formula AuPdO2 --model mace-mp-0b3 --also-model orb-v3-conservative-20-omat --out paired
+
+For a binary system, vary the ratio of two elements up to the atom limit.
+With a limit of 4, the default budget allows 14 × 48 = 672 relaxation attempts.
+  reshiki --cli crystal-search --elements Na,Cl --max-atoms 4 --out na-cl
+
+For a ternary system, the sweep also includes all three binary pairs.
+With a limit of 4, the default budget allows 34 × 48 = 1632 relaxation attempts.
+  reshiki --cli crystal-search --elements Li,Al,O --max-atoms 4 --out li-al-o
+
+The sampled convex hull is an MLIP estimate based on the phases found in this
+run. Missing phases and model errors can change which structures appear stable.
+
+Read the JSON summary on stdout or open result.json. Each search writes
+attempts.jsonl and extended XYZ files. With --also-model, find the two reports
+and optional live views under primary/ and secondary/. The top-level
+refinements.jsonl tracks secondary candidates through the final relaxation.
+
+{}",
+        CRYSTAL_SEARCH.usage,
+        option_help(&CRYSTAL_SEARCH, 28)
     )
 }
 

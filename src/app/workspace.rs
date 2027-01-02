@@ -841,6 +841,11 @@ impl App {
         let browser = cfg!(target_arch = "wasm32");
         let updates = !browser && !LITE;
         let drawing = !self.active_is_studio3d();
+        let diagram = self
+            .tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|s| s.is_phase_diagram());
         let focus = self.drawing_focus();
         let name = crate::branding::NAME;
         let settings = Message::Settings(super::settings_page::Action::Open(None));
@@ -887,13 +892,13 @@ impl App {
             icon_button(
                 Icon::Save,
                 keyed(if drawing { "Save" } else { "Save structure and input setup" }, &Message::Save),
-                Some(Message::Save),
+                (!diagram).then_some(Message::Save),
                 false
             ),
             icon_button(
                 Icon::SaveAs,
                 keyed(if drawing { super::files::SAVE_AS } else { "Save structure and input setup as…" }, &Message::SaveAs),
-                Some(Message::SaveAs),
+                (!diagram).then_some(Message::SaveAs),
                 false
             ),
             divider(),
@@ -935,7 +940,7 @@ impl App {
                 .height(36)
                 .padding(6)
                 .style(control(self.commands.open))
-                .on_press(search.clone()),
+                .on_press_maybe((!diagram).then(|| search.clone())),
                 keyed(search_label, &search),
                 tooltip::Position::Bottom,
             ),
@@ -1011,8 +1016,8 @@ impl App {
             icon_button(
                 Icon::Inspector,
                 "Show/hide side panel",
-                Some(Message::ToggleInspector),
-                self.inspector_open
+                (!diagram).then_some(Message::ToggleInspector),
+                !diagram && self.inspector_open
             )
         ]
         // Keep three ordinary tabs beside Search at the minimum window size,

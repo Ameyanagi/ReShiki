@@ -1,5 +1,5 @@
 //! Operational budgets, independent of chemistry and structural admission rules.
-//! Requests resolve from a memory snapshot refreshed at most once per second.
+//! Regular requests use a memory snapshot refreshed at most once per second.
 //! A small, bounded lookup probe
 //! measures this executable's effective throughput; processor count is not used.
 #[cfg(not(target_arch = "wasm32"))]
@@ -78,6 +78,14 @@ pub struct Capabilities {
     pub lookup_operations_per_second: Option<u64>,
 }
 impl Capabilities {
+    /// Take a fresh reading at job boundaries, without a throughput probe.
+    /// Between CLI startup and model load Metal can release the previous
+    /// process's buffers, and the new model's weights become resident.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser"))]
+    pub fn memory_headroom() -> Option<u64> {
+        platform::memory_headroom()
+    }
+
     pub fn detect() -> Self {
         #[cfg(all(target_arch = "wasm32", not(feature = "browser")))]
         {
@@ -93,10 +101,10 @@ impl Capabilities {
             static RATE: OnceLock<Option<u64>> = OnceLock::new();
             static MEMORY: OnceLock<Mutex<(Instant, Option<u64>)>> = OnceLock::new();
             let observed =
-                MEMORY.get_or_init(|| Mutex::new((Instant::now(), platform::memory_headroom())));
+                MEMORY.get_or_init(|| Mutex::new((Instant::now(), Self::memory_headroom())));
             let memory_headroom_bytes = observed.lock().ok().and_then(|mut snapshot| {
                 if snapshot.0.elapsed() >= Duration::from_secs(1) {
-                    *snapshot = (Instant::now(), platform::memory_headroom());
+                    *snapshot = (Instant::now(), Self::memory_headroom());
                 }
                 snapshot.1
             });

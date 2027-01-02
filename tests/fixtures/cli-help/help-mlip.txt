@@ -12,7 +12,9 @@ Commands:
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
+  download-model  Download and verify PET-OAM-L weights from Hugging Face
   simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
+  crystal-search  Search for low-energy crystals at fixed, binary or ternary compositions
   ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
   pieces          Check or render equipment piece files
   info            Print versions, limits and formats as one JSON line
@@ -47,6 +49,7 @@ Exit status:
 Environment:
   RESHIKI_AGENT_HEAP_MB  memory ceiling in MiB, 256-16384
                          (default 2048); an invalid value exits 2
+  PET defaults to half the available memory, bounded to 2048-8192 MiB.
 
 Files named on the command line are read and written with your own
 permissions. On Windows, release builds cannot write to a console window:

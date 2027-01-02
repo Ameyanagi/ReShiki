@@ -73,6 +73,28 @@ fn non_utf8_tokens_are_compared_and_kept_as_bytes() {
 }
 
 #[test]
+fn pet_heap_uses_headroom_only_when_the_cli_limit_is_implicit() {
+    for (available, expected) in [
+        (None, 2048),
+        (Some(1024u64), 2048),
+        (Some(6144), 3072),
+        (Some(32768), 8192),
+    ] {
+        let result = cli_heap_budget(None, true, || available.map(|m| m * MIB as u64));
+        assert_eq!(result.unwrap(), expected * MIB);
+    }
+    assert_eq!(
+        cli_heap_budget(None, false, || unreachable!()).unwrap(),
+        DEFAULT_HEAP_MIB * MIB
+    );
+    assert_eq!(
+        cli_heap_budget(Some("1024".into()), true, || unreachable!()).unwrap(),
+        1024 * MIB
+    );
+    assert!(cli_heap_budget(Some("0".into()), true, || unreachable!()).is_err());
+}
+
+#[test]
 fn the_heap_budget_is_2_gib_or_whole_mib_from_256_to_16384() {
     const MIB: usize = 1024 * 1024;
     let error: Result<usize, String> =

@@ -13,12 +13,23 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 mod fixed;
+mod search_worker;
+pub(crate) use search_worker::{InputResponse, Relaxed, SearchWorker};
+pub use search_worker::{OrbBatch, orb_batch_energies};
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
 mod mace;
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
 pub use mace::prepare_mace_metal;
+mod pet;
+#[cfg(feature = "pet-native")]
+pub(crate) use pet::PetBatch;
+pub use pet::{PET_WEIGHTS_SHA256, PetConfig, PetOptimizer};
 mod polymer;
 pub use fixed::FixedModel;
+
+/// SHA-256 of the original MACE-MP-0b3 Medium checkpoint.
+pub const MACE_WEIGHTS_SHA256: &str =
+    "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012";
 
 type Mat3 = [[f64; 3]; 3];
 
@@ -55,6 +66,8 @@ pub struct CellOptFrame {
     pub delta_e_ev: f64,
     /// Largest force norm on a free atom.
     pub fmax_ev_per_ang: f64,
+    /// Largest projected gradient component for fixed-cell atomic optimization.
+    pub max_gradient_ev_per_ang: Option<f64>,
     /// `-tr(σ)/3`, positive under compression.
     pub pressure_gpa: f64,
     /// Largest `|σ_αβ|` over the relaxed strain components.
@@ -70,6 +83,12 @@ pub struct CellOptReport {
     pub uhf: u32,
     pub backend_label: String,
     pub converged: bool,
+    /// Includes the initial geometry and any rejected trials.
+    pub evaluations: usize,
+    /// Accepted steps before the first fixed-cell Cartesian L-BFGS trial.
+    pub lbfgs_start: Option<usize>,
+    /// PET interaction graph on the final geometry, including periodic edges.
+    pub pet_component_sizes: Option<Vec<usize>>,
     pub frames: Vec<CellOptFrame>,
 }
 
@@ -183,6 +202,7 @@ pub fn run_cell_opt(
     check_fixed(&job)?;
     let (mut session, engine, mut backend_label, uhf) =
         start(executable, &job, opts.max_steps, cancel)?;
+    let mut evaluations = 0;
     let (converged, frames) = cell_opt(
         job.positions.clone(),
         cell,
@@ -191,6 +211,7 @@ pub fn run_cell_opt(
         cancel,
         &mut on_frame,
         |positions, cell| {
+            evaluations += 1;
             evaluate(
                 &mut session,
                 &mut backend_label,
@@ -206,6 +227,9 @@ pub fn run_cell_opt(
         engine,
         uhf,
         backend_label,
+        evaluations,
+        lbfgs_start: None,
+        pet_component_sizes: None,
         converged,
         frames,
     })
@@ -516,21 +540,82 @@ impl Fire {
     }
 }
 
-/// Variable-cell FIRE: atoms move in Cartesian space while the lattice takes a
-/// homogeneous deformation `D` (`cell ← cell·(I+D)`, atoms follow affinely),
-/// driven by the generalized strain force `-V·σ` scaled by the atom count as in
-/// ASE's `UnitCellFilter`. Fixed atoms only follow the strain, so they keep their
-/// fractional coordinates. Slabs relax symmetric in-plane strain while keeping
-/// `c` and slab-normal heights fixed, even when `c` is oblique.
 fn cell_opt(
-    mut positions: Vec<[f64; 3]>,
-    mut cell: Mat3,
+    positions: Vec<[f64; 3]>,
+    cell: Mat3,
     fixed: &[usize],
     opts: &CellOptOptions,
     cancel: &Cancel,
     on_frame: &mut impl FnMut(&CellOptFrame),
-    mut evaluate: impl FnMut(&[[f64; 3]], Mat3) -> Result<Point, Failure>,
+    evaluate: impl FnMut(&[[f64; 3]], Mat3) -> Result<Point, Failure>,
 ) -> Result<(bool, Vec<CellOptFrame>), Failure> {
+    let mut frames = Vec::new();
+    // Retain the small-slab driver for Orb. Bulk cells, including primitive
+    // cells with very few sites, benefit from the elastic strain block.
+    let method = if opts.is_slab && positions.len() <= 4 {
+        CellMethod::Fire
+    } else {
+        CellMethod::CrystalLbfgs
+    };
+    let converged = minimize_cell(
+        positions,
+        cell,
+        fixed,
+        opts,
+        method,
+        cancel,
+        |frame| {
+            on_frame(&frame);
+            frames.push(frame);
+        },
+        evaluate,
+    )?;
+    Ok((converged == CellStop::Converged, frames))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellStop {
+    Converged,
+    AtomOverlap,
+    StepLimit,
+    VolumeLimit,
+    RejectedSteps,
+    Stalled,
+}
+
+/// The solver's Cartesian coordinates and the neighbor graph must use
+/// the same length unit. Leave convergence, frozen atoms and budgets intact.
+pub(crate) fn configure_crystal_ions(options: &mut reshiki_optimize::Options, cell: Mat3) {
+    options.method = reshiki_optimize::Method::Lbfgs;
+    options.line_search = reshiki_optimize::LineSearch::Float32;
+    options.preconditioner_cell_bohr = Some(cell.map(|row| row.map(|x| x / ANGSTROM_PER_BOHR)));
+}
+
+enum CellMethod {
+    Fire,
+    CrystalLbfgs,
+    // Only a search may discard a candidate on a trial overlap.
+    SearchLbfgs,
+}
+
+/// Variable-cell relaxation: atoms move in Cartesian space while the lattice takes a
+/// homogeneous deformation `D` (`cell ← cell·(I+D)`, atoms follow affinely),
+/// driven by the generalized strain force `-V·σ`. Its coordinate scale is
+/// applied reciprocally to force and strain. Fixed atoms keep their
+/// fractional coordinates. Slabs relax symmetric in-plane strain while keeping
+/// `c` and slab-normal heights fixed, even when `c` is oblique.
+#[allow(clippy::too_many_arguments)]
+fn minimize_cell(
+    mut positions: Vec<[f64; 3]>,
+    mut cell: Mat3,
+    fixed: &[usize],
+    opts: &CellOptOptions,
+    method: CellMethod,
+    cancel: &Cancel,
+    mut on_frame: impl FnMut(CellOptFrame),
+    mut evaluate: impl FnMut(&[[f64; 3]], Mat3) -> Result<Point, Failure>,
+) -> Result<CellStop, Failure> {
     if !(opts.fmax_ev_per_ang > 0.0 && opts.smax_gpa > 0.0)
         || !opts.fmax_ev_per_ang.is_finite()
         || !opts.smax_gpa.is_finite()
@@ -552,10 +637,20 @@ fn cell_opt(
         None
     };
     let input_volume = volume(cell);
-    let scale = n.max(1) as f64;
+    // An equivalent repeated cell has strain curvature proportional to N.
+    // In coordinates 2√N ε its stiffness stays constant as the cell grows.
+    // For related lattice-coordinate scaling see [Gubler2023Cell].
+    let scale = if matches!(method, CellMethod::Fire) {
+        n.max(1) as f64
+    } else {
+        2. * (n.max(1) as f64).sqrt()
+    };
     // Uphill tolerance of a trial step; far above periodic-MLIP neighbour-list noise.
     let uphill = (2e-3 * n as f64).max(0.02);
 
+    if cancel.is_cancelled() {
+        return Err(canceled());
+    }
     let mut point = evaluate(&positions, cell)?;
     let mut stress = point_stress(&point)?;
     let first = cell_frame(
@@ -569,22 +664,36 @@ fn cell_opt(
         &mask,
         slab_basis.as_ref(),
     );
-    on_frame(&first);
-    let mut frames = vec![first];
+    let converged = |frame: &CellOptFrame| {
+        frame.fmax_ev_per_ang <= opts.fmax_ev_per_ang && frame.stress_max_gpa <= opts.smax_gpa
+    };
+    let mut done = converged(&first);
+    let mut step = 0;
+    on_frame(first);
     let mut fire = Fire::new(3 * n + 9);
+    let mut history = reshiki_optimize::Lbfgs::default();
+    let mut previous: Option<(Vec<f64>, Vec<f64>)> = None;
+    let mut lowest_energy = point.energy_ev;
+    let mut best_energy = point.energy_ev;
+    let mut best_step = 0;
+    let search = matches!(method, CellMethod::SearchLbfgs);
+    let mut use_lbfgs = !matches!(method, CellMethod::Fire);
+    let mut tiny_steps = 0;
     let mut rejections = 0;
     loop {
-        let last = frames.last().expect("the input frame");
-        if last.fmax_ev_per_ang <= opts.fmax_ev_per_ang && last.stress_max_gpa <= opts.smax_gpa {
-            return Ok((true, frames));
-        }
-        if last.step >= opts.max_steps || rejections > MAX_REJECTIONS {
-            return Ok((false, frames));
-        }
+        // The frame callback can cancel on the converged or last allowed step.
         if cancel.is_cancelled() {
             return Err(canceled());
         }
-
+        if done {
+            return Ok(CellStop::Converged);
+        }
+        if step >= opts.max_steps {
+            return Ok(CellStop::StepLimit);
+        }
+        if tiny_steps >= 6 {
+            return Ok(CellStop::Stalled);
+        }
         let cell_volume = volume(cell);
         let stress_frame = match &slab_basis {
             Some(frame) => slab_stress(frame, &stress),
@@ -608,14 +717,40 @@ fn cell_opt(
                 });
             }
         }
-        let step = fire.step(&force);
-        let (atoms, strain) = step.split_at(3 * n);
+        let displacement = if use_lbfgs {
+            // Use the accepted non-affine atomic step and scaled strain as
+            // local coordinates. Rejected trials never enter the history.
+            if let Some((step, old_force)) = previous.take() {
+                history.update(
+                    step,
+                    old_force.iter().zip(&force).map(|(a, b)| a - b).collect(),
+                );
+            }
+            let gradient: Vec<_> = force.iter().map(|f| -f).collect();
+            // The physical displacement and strain limits below act on
+            // different units. Don't cap a strain row as if it were an atom.
+            let bulk_scale = (!opts.is_slab).then_some(scale);
+            let direction =
+                history.cell_direction(&gradient, &positions, cell, &free, bulk_scale, 1. / 35.);
+            let Some(direction) = direction else {
+                return Ok(CellStop::Stalled);
+            };
+            direction
+        } else {
+            fire.step(&force)
+        };
+        let (atoms, strain) = displacement.split_at(3 * n);
         let atoms = atoms.as_chunks::<3>().0;
         let atom_max = atoms.iter().map(|d| norm(d)).fold(0.0_f64, f64::max);
         let strain_max = strain.iter().fold(0.0_f64, |m, d| m.max(d.abs())) / scale;
         let shrink = 1.0_f64
             .min(MAX_ATOM_STEP / atom_max.max(f64::MIN_POSITIVE))
             .min(MAX_STRAIN_STEP / strain_max.max(f64::MIN_POSITIVE));
+        let shrink = if use_lbfgs {
+            shrink * 0.5_f64.powi(rejections as i32)
+        } else {
+            shrink
+        };
         let local_strain: Mat3 = std::array::from_fn(|a| {
             std::array::from_fn(|b| {
                 if mask[a][b] {
@@ -655,20 +790,49 @@ fn cell_opt(
             .collect();
         let ratio = volume(trial_cell) / input_volume;
         let trial = if (1.0 / MAX_VOLUME_RATIO..=MAX_VOLUME_RATIO).contains(&ratio) {
-            Some(evaluate(&trial_positions, trial_cell)?)
+            match evaluate(&trial_positions, trial_cell) {
+                Err(Failure::AtomOverlap(_)) if search => return Ok(CellStop::AtomOverlap),
+                result => Some(result?),
+            }
         } else {
             None
         };
         match trial {
-            Some(trial) if trial.energy_ev <= point.energy_ev + uphill => {
+            Some(trial) if trial.energy_ev <= lowest_energy + uphill => {
+                // A run of individually small uphill steps must not accumulate
+                // beyond the allowance, even after switching to FIRE.
+                lowest_energy = lowest_energy.min(trial.energy_ev);
+                if use_lbfgs {
+                    // A noisy gradient can leave the inverse Hessian cycling near
+                    // a minimum. Finish from this cell with damped dynamics if a
+                    // full history passes without a meaningful energy decrease.
+                    if trial.energy_ev < best_energy - 1e-5 * n as f64 {
+                        best_energy = trial.energy_ev;
+                        best_step = step + 1;
+                    }
+                    if step + 1 - best_step >= 20 {
+                        use_lbfgs = false;
+                    } else {
+                        previous = Some((displacement.iter().map(|d| shrink * d).collect(), force));
+                    }
+                }
+                // A sharp change of the neighbour graph can repeatedly halve
+                // the FIRE timestep. End an immobile search trajectory without
+                // promoting it to a minimum or changing either tolerance.
+                if search && !use_lbfgs && shrink * atom_max < 1e-8 && shrink * strain_max < 1e-9 {
+                    tiny_steps += 1;
+                } else {
+                    tiny_steps = 0;
+                }
                 rejections = 0;
                 stress = point_stress(&trial)?;
                 let delta = trial.energy_ev - point.energy_ev;
                 point = trial;
                 positions = trial_positions;
                 cell = trial_cell;
+                step += 1;
                 let frame = cell_frame(
-                    last.step + 1,
+                    step,
                     &point,
                     stress,
                     delta,
@@ -678,12 +842,21 @@ fn cell_opt(
                     &mask,
                     slab_basis.as_ref(),
                 );
-                on_frame(&frame);
-                frames.push(frame);
+                done = converged(&frame);
+                on_frame(frame);
             }
-            _ => {
+            rejected => {
                 rejections += 1;
-                fire.reset();
+                if rejections > MAX_REJECTIONS {
+                    return Ok(if rejected.is_none() {
+                        CellStop::VolumeLimit
+                    } else {
+                        CellStop::RejectedSteps
+                    });
+                }
+                if !use_lbfgs {
+                    fire.reset();
+                }
             }
         }
     }
@@ -728,6 +901,7 @@ fn cell_frame(
         energy_ev: point.energy_ev,
         delta_e_ev,
         fmax_ev_per_ang: fmax(&point.forces_ev_per_ang, free),
+        max_gradient_ev_per_ang: None,
         pressure_gpa: -(stress[0][0] + stress[1][1] + stress[2][2]) / 3.0,
         stress_max_gpa,
         positions_ang: positions.to_vec(),

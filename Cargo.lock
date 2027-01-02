@@ -5234,9 +5234,28 @@ name = "reshiki-optimize"
 version = "0.1.0"
 dependencies = [
  "cosmolkit",
+ "reshiki-periodic-pairs",
  "reshiki-qcdata",
  "serde",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "reshiki-periodic-pairs"
+version = "0.19.0"
+
+[[package]]
+name = "reshiki-pet"
+version = "0.19.0"
+dependencies = [
+ "bytemuck",
+ "faer",
+ "metal 0.33.0",
+ "rayon",
+ "reshiki-periodic-pairs",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -5332,6 +5351,7 @@ dependencies = [
 name = "reshiki-xtb-jobs"
 version = "0.19.0"
 dependencies = [
+ "directories-next",
  "glam",
  "llmlip",
  "miniz_oxide 0.8.9",
@@ -5339,6 +5359,8 @@ dependencies = [
  "reshiki-io",
  "reshiki-model",
  "reshiki-optimize",
+ "reshiki-pet",
+ "reshiki-process-heap",
  "reshiki-qcdata",
  "reshiki-xtb-worker",
  "serde",

@@ -1453,7 +1453,11 @@ impl App {
                         Some("ML potentials · Models"),
                         vec![Item::wide(
                             "Default model",
-                            "OrbMol / Orb-v3 weights (MLIP) used by Calculate, TS search and energy profiles.",
+                            if cfg!(any(feature = "xtb", feature = "mlip")) {
+                                "OrbMol and Orb-v3 weights for Calculate, TS search and energy profiles. PET-OAM-L for periodic crystals in 3D Studio."
+                            } else {
+                                "OrbMol and Orb-v3 weights for Calculate, TS search and energy profiles."
+                            },
                             self.mlip_model_list(),
                         )],
                     ));

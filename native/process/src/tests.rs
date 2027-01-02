@@ -188,10 +188,29 @@ fn actual_child_resident_limit_is_observable() {
     small.terminate();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn session_survives_a_cache_write_past_its_file_limit() {
+    let mut child = spawn_session(&mut fixture("oversize-cache"), limits()).unwrap();
+    child.close_input();
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn child_fixture() {
     match std::env::var("RESHIKI_PROCESS_TEST_CHILD").as_deref() {
         Ok("sleep") => std::thread::sleep(Duration::from_secs(30)),
+        #[cfg(target_os = "macos")]
+        Ok("oversize-cache") => {
+            use std::io::{Seek, SeekFrom, Write};
+            let path = std::env::temp_dir().join(format!("reshiki-cache-{}", std::process::id()));
+            let mut file = std::fs::File::create_new(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            file.seek(SeekFrom::Start(limits().file_bytes)).unwrap();
+            let error = file.write(&[1]).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EFBIG));
+            assert_eq!(file.metadata().unwrap().len(), 0);
+        }
         Ok("eof") => {
             use std::io::Read;
             let mut bytes = Vec::new();

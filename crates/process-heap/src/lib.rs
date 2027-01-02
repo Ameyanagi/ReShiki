@@ -36,6 +36,14 @@ static USED: AtomicUsize = AtomicUsize::new(0);
 pub fn begin(bytes: usize) {
     BUDGET.store(bytes, Ordering::SeqCst);
 }
+
+/// Snapshot for planning large workspaces. Only the allocator enforces the
+/// ceiling. An unbudgeted desktop process has no process-heap limit.
+pub fn remaining_bytes() -> Option<usize> {
+    let limit = BUDGET.load(Ordering::SeqCst);
+    (limit != 0).then(|| limit.saturating_sub(USED.load(Ordering::SeqCst)))
+}
+
 fn layout(original: Layout) -> Option<(Layout, usize)> {
     // The Intel macOS unwinder accesses Rust's 8-aligned exception allocation
     // with 16-byte instructions. Preserve malloc alignment after our header.

@@ -1,31 +1,51 @@
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli simulate FILE.xyz --model MODEL
-    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md] [--batch]
     [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
-    [--steps N] [--convergence normal|tight]
+    [--steps N] [--convergence normal|tight] [--optimizer auto|anc|fixed30|adaptive|lbfgs]
     [--temperature K|--temperature-schedule STEP:K,...]
     [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]
 
-Read the first .xyz or .extxyz frame in angstroms. Periodic models include
-orb-v3-conservative-20-omat, mace-mp-0b3 (Apple Silicon Metal) and polymer-ff
-(experimental CPU model for explicit-H PE, iPP and PET). The last two require
-a Lattice and support energy, gradient and md. Omit --threads for these models.
-Use Orb-v3 for fixed-cell relaxation with optimize or
-cell-optimize to relax the atoms and cell. Frequencies use the input molecular
+Read the first .xyz or .extxyz frame in angstroms by default. With --batch,
+MACE, PET-OAM-L or Orb OMat returns one energy per frame in input order. Each
+frame needs its own Lattice and can have a different composition.
+
+Use Orb-v3 OMat, MACE or PET-OAM-L for fixed-cell relaxation with optimize
+or cell-optimize to relax the atoms and cell. Polymer FF is an experimental
+CPU model for explicit-H PE, iPP and PET polymers. It supports energy,
+gradient and md. MACE, PET-OAM-L and polymer-ff require a neutral periodic
+cell with a Lattice and zero unpaired electrons. Omit --threads for these
+models. MACE requires Apple Silicon Metal. Frequencies use the input molecular
 geometry. Langevin MD uses friction 0.01 per fs.
+
+The native Rust engine reshiki-pet uses the local pet-oam-l-v0.1.1.ckpt file.
+Run reshiki --cli download-model pet-oam-l to install it from Hugging Face
+(about 772 MB) or set RESHIKI_PET_MODEL to its local path. Auto selects
+Metal on Apple Silicon and CPU elsewhere. Set RESHIKI_PET_DEVICE to cpu or
+metal (mps is an alias). An explicit --device cpu or --device gpu takes
+precedence. PET GPU calculations require Apple Silicon.
+PET can reuse exactly repeated sites in a periodic cell. Set
+RESHIKI_PET_SITE_REUSE=0 for a full-cell run. Single-frame energy and
+gradient results include network_sites, the number of centers evaluated.
+The PET CLI heap defaults to half the available memory, bounded to 2-8 GiB.
+RESHIKI_AGENT_HEAP_MB overrides it. Metal buffers have a separate device limit.
+PET manages parallelism automatically and omits threads from its JSON output.
+PET energy skips derivatives. Use --task gradient for forces and stress.
 
 Print one JSON line including the backend, energy in eV, steps and frame count.
 Gradient results include forces in eV/angstrom. Check converged after relaxation.
 
 Options:
-  --model MODEL        orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, polymer-ff or, with xTB, gfn2, gfnff or gxtb.
+  --model MODEL        orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, pet-oam-l, polymer-ff or, with xTB, gfn2, gfnff or gxtb.
   --task TASK          Choose energy (default), gradient, optimize, cell-optimize, frequencies or md.
+  --batch              Evaluate all periodic frames with MACE, PET-OAM-L or Orb OMat (energy only).
   --device DEVICE      Use auto (default), cpu or gpu. GPU requires an ML potential.
-  --threads N          CPU threads from 1 to 64. Defaults to the available count up to 8.
+  --threads N          CPU threads from 1 to 64. Defaults to the available count up to 8. Omit for MACE, PET-OAM-L and polymer-ff.
   --charge N           Set the molecular charge (default 0).
-  --uhf N              Unpaired electrons. Defaults to the lowest spin for the electron count.
+  --uhf N              Unpaired electrons. Defaults to the lowest spin for the electron count, or zero for MACE and PET-OAM-L.
   --steps N            Maximum optimization steps (default 300) or MD steps (default 100).
   --convergence LEVEL  With --task optimize, use normal (default) or tight convergence.
+  --optimizer METHOD   PET-OAM-L fixed-cell optimize only. Use auto, anc (ANC-RFO throughout), fixed30 or adaptive (ANC-RFO to L-BFGS), or lbfgs from the start.
   --temperature K      MD target temperature in kelvin (default 300).
   --temperature-schedule STEP:K,... Linear MD ramps and holds, e.g. 0:300,200:500,400:500,600:300. Replaces --temperature. The last step sets --steps.
   --timestep-fs FS     MD time step in femtoseconds (default 0.5 for polymer-ff, 1 otherwise).

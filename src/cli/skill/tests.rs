@@ -301,7 +301,8 @@ fn calculation_fixture(path: &str) -> Option<PathBuf> {
     } else {
         return None;
     };
-    matches!(path, SKILL_MD | CLI_REFERENCE).then(|| fixture().with_file_name(engine).join(path))
+    matches!(path, SKILL_MD | CLI_REFERENCE | LIMITS_REFERENCE)
+        .then(|| fixture().with_file_name(engine).join(path))
 }
 
 #[test]

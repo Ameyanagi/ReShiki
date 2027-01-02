@@ -465,7 +465,7 @@ fn with_selected_potential<T>(
         BackendFamily::Mlip => {
             let mut engine = config.clone();
             engine.task = ComputeTask::GeometryOpt;
-            if engine.mlip_model.is_native_mlip() {
+            if engine.mlip_model.catalog_id().is_some() {
                 let (result, label) = with_worker(structure, &engine, cancel, operation)?;
                 Ok((result, label, None))
             } else {
@@ -571,7 +571,7 @@ fn with_best_potential<T>(
     mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
 ) -> Result<(T, String, Option<String>), String> {
     let mut reasons = Vec::new();
-    for engine in config.native_clean_engines(structure) {
+    for engine in config.worker_clean_engines(structure) {
         if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
             return Err("Canceled".into());
         }

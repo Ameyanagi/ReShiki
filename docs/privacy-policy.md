@@ -1,7 +1,7 @@
 # Privacy policy
 
 This page describes ReShiki's application and project website. Updated
-2026-12-25. ReShiki is maintained by
+2027-01-02. ReShiki is maintained by
 [@Ameyanagi](https://github.com/Ameyanagi); its source and documentation are
 available in the [project repository](https://github.com/Ameyanagi/ReShiki).
 
@@ -24,7 +24,11 @@ The network features below are separate from local drawing and calculations.
 
 Name conversion runs locally by default. **Look up online…** asks before sending the entered name to PubChem at `pubchem.ncbi.nlm.nih.gov`. Choosing **Send name** sends that name only. Each lookup needs a new confirmation. [Name lookup details](chemical-naming-rust.md#look-up-a-common-name-online).
 
-In **Settings → Calculations**, **Download** requests the selected model weights from GitHub Releases by default. Administrators can set a different host with `RESHIKI_MLIP_CATALOG_BASE_URL`. ReShiki checks the download against the catalog’s SHA-256 digest. You can also load a local `.safetensors` file. Calculations using those weights run locally and the model host receives no drawing data.
+In **Settings → Calculations**, **Download** requests Orb weights from GitHub Releases or PET-OAM-L weights from Hugging Face. You can also request PET-OAM-L in **3D Studio** or by running [`reshiki --cli download-model pet-oam-l`](agent-cli.md#download-model). Administrators can point these downloads to a mirror with `RESHIKI_MLIP_CATALOG_BASE_URL`.
+
+The host and its download infrastructure can receive your IP address, the requested filename and the ReShiki version. ReShiki sends no drawings, crystal structures or calculation results. It checks the download size and SHA-256 digest before installing weights under `mlip-models` in its local application data folder. PET-OAM-L is about 772 MB. An existing verified copy is reused offline.
+
+You can also import a local Orb `.safetensors` file or set `RESHIKI_PET_MODEL` to an existing PET-OAM-L checkpoint. The native PET engine runs locally. Simulations and crystal searches never trigger a download.
 
 ## GitHub star request
 
@@ -138,8 +142,8 @@ Protocol (MCP) server for AI clients such as Claude Code, Claude Desktop and
 Codex, and `reshiki --cli`, a command line for conversions, renders and
 analysis. It is in ReShiki 0.12.0 and later. Both modes run
 only when you, or an MCP client you configured, start `reshiki --mcp` or
-`reshiki --cli ...`. Neither opens a network listener or makes network
-requests: they make no update checks, downloads or telemetry.
+`reshiki --cli ...`. Neither mode opens a network listener, checks for
+updates or sends telemetry. The MCP server makes no network requests.
 
 **Standalone MCP mode.** `reshiki --mcp` talks only to the client that started it, over
 standard input and output.
@@ -164,9 +168,11 @@ standard input and output.
 
 **Live attachment.** On desktop, turning on **Allow agent connections** in **Settings → Agents** or starting with `RESHIKI_ATTACH=1` enables `reshiki --mcp --attach` through a local socket on macOS and Linux or a named pipe on Windows. This is off by default. Choose which open tabs to share and whether to allow edits. The agent can read the whole of each shared drawing, including content outside the selection. Your client and its model service may receive that content. The attached agent cannot open or save files through ReShiki. Use the agent's name in the status bar to revoke access to a tab or disconnect. [Sharing controls](https://reshiki.com/guide/agents/#share-an-open-drawing).
 
-**Command-line mode.** `reshiki --cli` reads and writes exactly the paths you
-pass on the command line, with your own permissions. Folder grants do not
-apply.
+**Command-line mode.** `reshiki --cli` uses your own file permissions.
+Folder grants do not apply. Commands run offline except when you explicitly
+request a [PET-OAM-L download](#optional-name-lookup-and-model-downloads)
+with `reshiki --cli download-model pet-oam-l`. This command installs the
+weights in ReShiki's application data folder.
 
 See [Connect AI agents](https://reshiki.com/guide/agents/) for setup and the
 [agent API reference](agent-api.md) for its limits.

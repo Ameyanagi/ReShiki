@@ -30,6 +30,7 @@ from check_runtime_dependencies import (
     verify_agent_api,
     verify_macos_workers,
     verify_payload,
+    verify_pet_cli,
     verify_runtime,
 )
 from retrying_temp_directory import RetryingTemporaryDirectory
@@ -328,6 +329,8 @@ def verify_windows_installer(installer, source):
             verify_inchi_worker(binary, INCHI_VERSION)
             verify_xtb_worker(binary, metadata)
             verify_xtb_cli(binary, metadata)
+            if metadata["xtb"]["included"]:
+                verify_pet_cli(binary)
             verify_runtime(destination / "reshiki.exe", destination, user_data=user_data)
             verify_agent_api(destination / "reshiki.exe", destination)
         finally:

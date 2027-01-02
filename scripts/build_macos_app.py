@@ -28,6 +28,7 @@ def main():
     if target not in {"aarch64-apple-darwin", "x86_64-apple-darwin"}:
         raise SystemExit("ReShiki requires an Apple Silicon or Intel macOS Rust toolchain")
     profile = "release" if args.release else "debug"
+    features = ("xtb",) if args.xtb else ()
     run(
         [
             "cargo",
@@ -35,7 +36,7 @@ def main():
             "--locked",
             "--bin",
             "reshiki",
-            *(["--features", "xtb"] if args.xtb else []),
+            *(["--features", ",".join(features)] if features else []),
             *(["--release"] if args.release else []),
         ],
         cwd=ROOT,
@@ -45,6 +46,7 @@ def main():
         mac_bundle(
             destination,
             profile,
+            features=features,
         )
     )
 

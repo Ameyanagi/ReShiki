@@ -291,6 +291,41 @@ fn cell_relaxation_rejects_internal_freezes() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn canceled_periodic_clean_does_not_try_another_model() {
+    let cell = Structure::preset(Preset::Silicon);
+    let mut config = ComputeConfig::default();
+    config.set_mlip_model_for(MlipModel::PetOamL, true);
+    let cancel = reshiki_xtb_worker::client::Cancel::default();
+    cancel.cancel();
+    let flag = AtomicBool::new(false);
+    let error = compute::run_clean_cascade(&cell, &config, 2, 3.5, &cancel, &flag).unwrap_err();
+    assert_eq!(error, "Canceled");
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "xtb", feature = "mlip")))]
+#[test]
+#[ignore = "requires the official PET-OAM-L checkpoint"]
+fn periodic_clean_runs_selected_pet_and_preserves_frozen_sites() {
+    let mut cell = Structure::preset(Preset::Silicon);
+    cell.atoms[0].frozen = true;
+    cell.atoms[1].xyz[0] += 0.05;
+    let mut config = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        native_device: crate::appearance::MlipDevicePref::Cpu,
+        ..Default::default()
+    };
+    config.set_mlip_model_for(MlipModel::PetOamL, true);
+    let cancel = reshiki_xtb_worker::client::Cancel::default();
+    let flag = AtomicBool::new(false);
+    let result = compute::run_clean_cascade(&cell, &config, 2, 3.5, &cancel, &flag).unwrap();
+    assert!(result.engine_label.starts_with("PET-OAM-L"), "{result:?}");
+    assert!(result.fallback_note.is_none());
+    assert_eq!(result.coords[0], cell.atoms[0].xyz);
+    assert_eq!(result.held_frozen, 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn clean_and_relax_hold_each_frozen_coordinate_once() {
     let structure = constrained_ethanol();
     let config = ComputeConfig::default();

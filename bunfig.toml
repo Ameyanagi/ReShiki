@@ -11,6 +11,9 @@ ignorePatterns = [
   # Upstream texts kept byte for byte (the licence audit compares them).
   "licenses/axtb/**",
   "crates/model/src/chemistry/abbreviations/catalog.json",
+  # Studio pairs crystal searches with stability reports by the SHA-256 of the original bytes.
+  "scripts/crystal_search/examples/au-pd-o-refined.json",
+  "website/public/examples/crystals/**",
   "docs/agent-reference.md",
   "vendor/usvg/**",
   "vendor/svg2pdf/**",

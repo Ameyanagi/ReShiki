@@ -94,7 +94,8 @@ fn main() -> iced::Result {
             launch::Launch::Gui => reshiki_mlip::mace_model_dir()
                 .is_some_and(|dir| dir.join("manifest.toml").is_file()),
             launch::Launch::Cli(args) => {
-                args.first().is_some_and(|cmd| cmd == "simulate")
+                args.first()
+                    .is_some_and(|cmd| cmd == "simulate" || cmd == "crystal-search")
                     && args.iter().any(|arg| arg == "mace-mp-0b3")
             }
             launch::Launch::Mcp(_) => false,

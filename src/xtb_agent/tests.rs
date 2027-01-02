@@ -176,6 +176,7 @@ fn converged_cli_optimization_warns_when_metal_hydride_bridging_changes() {
         hessian_evaluations: 0,
         method: Default::default(),
         methods: vec![],
+        lbfgs_start: None,
         energies: vec![-9., -10.],
     };
     let optimized = optimization(&frame, XtbMethod::Gfn2Xtb, &outcome).unwrap();

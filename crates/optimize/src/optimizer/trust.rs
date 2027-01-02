@@ -1,6 +1,6 @@
 //! Trust-region acceptance and radius adjustment shared by both RFO coordinate models.
 
-use super::{Diagnostics, Evaluator, Options, Point, Potential, Status, TrialStep};
+use super::{Criteria, Diagnostics, Evaluator, Options, Point, Potential, Status, Step, TrialStep};
 use crate::linalg::norm;
 
 /// Trust region for both RFO methods. The ratio thresholds and boundary
@@ -54,6 +54,16 @@ impl Trust {
 pub enum Rebuild {
     /// Rebuild after this many accepted displacements since the previous build.
     Every(usize),
+    /// Retain the usual basis rebuilds but stop on ANC exhaustion instead
+    /// of falling back. Useful for comparing a single method.
+    AncOnly,
+    /// Leave RFO for Cartesian L-BFGS after this many accepted displacements
+    /// in total, without spending a second budget on a new optimization.
+    SwitchToLbfgs(usize),
+    /// Let ANC-RFO follow the initial basin and hand the accepted geometry
+    /// to L-BFGS when corrections contract or the model stalls. Until then
+    /// retain the normal basis rebuild schedule.
+    AdaptiveLbfgs,
     /// Rebuild after three consecutive accepted steps with actual/predicted < 0.25,
     /// or after 60 accepted steps in one basis.
     OnPoorPrediction,
@@ -62,6 +72,64 @@ pub enum Rebuild {
 impl Default for Rebuild {
     fn default() -> Self {
         Self::Every(30)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Observation {
+    gradient: f64,
+    motion: f64,
+    rejected: bool,
+    poor: bool,
+}
+
+/// One GDIIS window. Values come from accepted free-coordinate diagnostics,
+/// so neither a rejected geometry nor a frozen atom can move the baseline.
+#[derive(Default)]
+pub(super) struct AncProgress {
+    window: [Observation; 5],
+    len: usize,
+    calls: usize,
+    target: f64,
+    best: f64,
+}
+
+impl AncProgress {
+    pub(super) fn should_switch(&mut self, step: &Step, criteria: Criteria, calls: usize) -> bool {
+        let gradient = (step.max_gradient / criteria.max_gradient)
+            .max(step.rms_gradient / criteria.rms_gradient);
+        let previous = std::mem::replace(&mut self.calls, calls);
+        if previous == 0 {
+            self.best = gradient;
+            // A fourfold decrease, or within twice the requested gradient
+            // tolerance when starting near a stationary point.
+            self.target = (gradient * 0.25).max(2.);
+            return false;
+        }
+        let improved = gradient < self.best;
+        self.best = self.best.min(gradient);
+        self.window.rotate_left(1);
+        self.window[4] = Observation {
+            gradient,
+            motion: (step.max_step / criteria.max_step).max(step.rms_step / criteria.rms_step),
+            rejected: calls > previous + 1,
+            poor: !(0.25..=1.75).contains(&step.ratio),
+        };
+        self.len = (self.len + 1).min(self.window.len());
+        if self.len < self.window.len() {
+            return false;
+        }
+        let w = &self.window;
+        let shrinking = w[3].motion + w[4].motion < w[0].motion + w[1].motion;
+        let poor = w.iter().filter(|p| p.poor).count();
+        let rejected = w.iter().filter(|p| p.rejected).count();
+        // A temporary gradient plateau alone can occur during a productive
+        // rearrangement. Require either sustained local progress or evidence
+        // that the trust region is shrinking without reducing the gradient.
+        let local = gradient <= self.target
+            && (improved || w.iter().filter(|p| p.gradient <= self.target).count() >= 3);
+        (local && (shrinking || rejected > 0 || poor >= 2))
+            || (shrinking && gradient >= w[0].gradient && poor + rejected >= 2)
     }
 }
 
@@ -94,7 +162,7 @@ impl Options {
         if !self.curvature_floor.is_finite() || self.curvature_floor <= 0. {
             return Err("curvature_floor must be finite and positive");
         }
-        if self.rebuild == Rebuild::Every(0) {
+        if matches!(self.rebuild, Rebuild::Every(0) | Rebuild::SwitchToLbfgs(0)) {
             return Err("rebuild interval must be positive");
         }
         Ok(())
@@ -204,6 +272,8 @@ impl TrustRegion {
         self.failed_transforms >= 2
             || match schedule {
                 Rebuild::Every(interval) => age >= interval,
+                Rebuild::AdaptiveLbfgs | Rebuild::AncOnly => age >= 30,
+                Rebuild::SwitchToLbfgs(_) => false,
                 Rebuild::OnPoorPrediction => self.poor_predictions >= 3 || age >= 60,
             }
     }
@@ -318,6 +388,47 @@ mod tests {
     use std::ops::ControlFlow;
 
     #[test]
+    fn handoff_needs_local_progress_or_a_failing_model() {
+        let c = super::super::Level::Normal.criteria();
+        let observe = |gradients: [f64; 6], shrinking: bool, reject: bool, poor: bool| {
+            let mut progress = AncProgress::default();
+            let mut switch = false;
+            for (i, g) in gradients.into_iter().enumerate() {
+                let step = Step {
+                    index: i,
+                    energy: -(i as f64),
+                    delta_energy: -1.,
+                    max_gradient: g * c.max_gradient,
+                    rms_gradient: g * c.rms_gradient,
+                    max_step: if shrinking { (7 - i) as f64 } else { 1. },
+                    rms_step: 0.,
+                    trust_radius: 0.5,
+                    on_boundary: false,
+                    ratio: if poor { 0.1 } else { 1. },
+                    accuracy: crate::Accuracy::Normal,
+                    positions: &[],
+                    gradient: &[],
+                };
+                let calls = 1 + i + usize::from(reject && i >= 3);
+                switch = progress.should_switch(&step, c, calls);
+                if i < 5 {
+                    assert!(!switch);
+                }
+            }
+            switch
+        };
+        let drop = [20., 13., 10., 7., 4., 3.];
+        let plateau = [20., 13., 12., 15., 16., 14.];
+        assert!(!observe(drop, false, false, false));
+        assert!(observe(drop, true, false, false));
+        assert!(observe(drop, false, true, false));
+        assert!(observe(drop, false, false, true));
+        assert!(!observe(plateau, true, false, false));
+        assert!(!observe(plateau, false, true, true));
+        assert!(observe(plateau, true, false, true));
+    }
+
+    #[test]
     fn global_radius_adaptation_honors_custom_bounds() {
         assert_eq!(
             Options::default().trust,
@@ -427,6 +538,9 @@ mod tests {
         assert!(region.should_rebuild(schedule, 6));
         assert!(!region.should_rebuild(Rebuild::Every(30), 29));
         assert!(region.should_rebuild(Rebuild::Every(30), 30));
+        assert!(!region.should_rebuild(Rebuild::AdaptiveLbfgs, 29));
+        assert!(region.should_rebuild(Rebuild::AdaptiveLbfgs, 30));
+        assert!(region.should_rebuild(Rebuild::AncOnly, 30));
         region.rebuilt();
         assert!(!region.should_rebuild(schedule, 59));
         assert!(region.should_rebuild(schedule, 60));

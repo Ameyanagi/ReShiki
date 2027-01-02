@@ -1,0 +1,1782 @@
+{
+  "machine": "Apple M4, 10 GPU cores, 32 GB unified memory, macOS 27.0.1",
+  "device": "Metal",
+  "precision": "FP32",
+  "executable_sha256": "20c47fc49b04f51b6d922f16d1691c3f9e07856f6f71e156ccda74408e3a956b",
+  "protocol": "Three fresh CLI runs per model and input with rotated order. Timings inside the calculation include the initial model evaluation. Integration excludes it. Weights installed before testing. All times are seconds except ms_step. The first model rotates among MACE, Orb and PET.",
+  "md": {
+    "temperature_k": 300,
+    "friction_per_fs": 0.01,
+    "seed": 42,
+    "si": {
+      "steps": 40,
+      "timestep_fs": 1,
+      "save_every": 20
+    },
+    "au_pd_o": {
+      "steps": 100,
+      "timestep_fs": 0.5,
+      "save_every": 10
+    }
+  },
+  "relaxation": {
+    "max_steps": 300,
+    "convergence": "normal"
+  },
+  "cases": [
+    {
+      "geometry": "si-512.extxyz",
+      "atoms": 512,
+      "input_sha256": "761d16c000a573ee1cd23429a23bd0673ba5b8b93eff05c1a4bdcb5e7c019fda",
+      "task": "md",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 1.2873155,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.53466628,
+              "initial_seconds": 0.74757388,
+              "integration_seconds": 0.53093754,
+              "frames": 3
+            },
+            {
+              "elapsed_seconds": 0.87014979,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.53466628,
+              "initial_seconds": 0.22288512,
+              "integration_seconds": 0.64055746,
+              "frames": 3
+            },
+            {
+              "elapsed_seconds": 0.89603988,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.53466628,
+              "initial_seconds": 0.22559921,
+              "integration_seconds": 0.66085163,
+              "frames": 3
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 9.14039862,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.62485622,
+              "initial_seconds": 0.53852367,
+              "integration_seconds": 8.56508496,
+              "frames": 3
+            },
+            {
+              "elapsed_seconds": 9.35204925,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.62485622,
+              "initial_seconds": 0.52209529,
+              "integration_seconds": 8.79500071,
+              "frames": 3
+            },
+            {
+              "elapsed_seconds": 9.542506,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.62485622,
+              "initial_seconds": 0.52428438,
+              "integration_seconds": 8.98355562,
+              "frames": 3
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 30.88618538,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.63511188,
+              "initial_seconds": 0.33695546,
+              "integration_seconds": 30.53098567,
+              "frames": 3
+            },
+            {
+              "elapsed_seconds": 31.79153063,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.63511188,
+              "initial_seconds": 0.33640233,
+              "integration_seconds": 31.43962004,
+              "frames": 3
+            },
+            {
+              "elapsed_seconds": 32.56391958,
+              "steps": 40,
+              "evaluations": 41,
+              "fmax_ev_per_ang": 1.63511188,
+              "initial_seconds": 0.32562058,
+              "integration_seconds": 32.22477958,
+              "frames": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-4.extxyz",
+      "atoms": 4,
+      "input_sha256": "f0e028e8bf40c4965e10f4950522885f59371d4fbd79a39b8f0d9d21c8ec4207",
+      "task": "md",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.34176713,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.79191873,
+              "initial_seconds": 0.21614721,
+              "integration_seconds": 0.11779679,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.35621983,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.79191873,
+              "initial_seconds": 0.22553404,
+              "integration_seconds": 0.12384121,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.38846933,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.79191873,
+              "initial_seconds": 0.24375492,
+              "integration_seconds": 0.13698842,
+              "frames": 11
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32) · spin-independent",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 0.784984,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.84639992,
+              "initial_seconds": 0.34221096,
+              "integration_seconds": 0.42688946,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.79994871,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.84639992,
+              "initial_seconds": 0.35408183,
+              "integration_seconds": 0.43259442,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.82643075,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.84639992,
+              "initial_seconds": 0.38508358,
+              "integration_seconds": 0.42722663,
+              "frames": 11
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 2.53561992,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.83605343,
+              "initial_seconds": 0.33358938,
+              "integration_seconds": 2.19221542,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 2.680271,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.83605343,
+              "initial_seconds": 0.33412258,
+              "integration_seconds": 2.338109,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 2.75617683,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 0.83605343,
+              "initial_seconds": 0.34712587,
+              "integration_seconds": 2.40197717,
+              "frames": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-32.extxyz",
+      "atoms": 32,
+      "input_sha256": "d41bff3eebd3e26f6bbd1b9ae9ec353dc0775578998c45edc4894f6a72367988",
+      "task": "md",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.42436487,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.61509579,
+              "initial_seconds": 0.21949921,
+              "integration_seconds": 0.19748488,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.44812808,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.61509579,
+              "initial_seconds": 0.2468625,
+              "integration_seconds": 0.19329146,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.41086787,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.61509579,
+              "initial_seconds": 0.21452742,
+              "integration_seconds": 0.18796942,
+              "frames": 11
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 2.12783821,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.57700055,
+              "initial_seconds": 0.35723213,
+              "integration_seconds": 1.75611158,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 1.74704163,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.57700055,
+              "initial_seconds": 0.35679979,
+              "integration_seconds": 1.37507792,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 1.81013238,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.57700055,
+              "initial_seconds": 0.34743188,
+              "integration_seconds": 1.44831929,
+              "frames": 11
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 5.97468962,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.64791785,
+              "initial_seconds": 0.35811712,
+              "integration_seconds": 5.60792258,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 5.65878642,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.64791785,
+              "initial_seconds": 0.36429763,
+              "integration_seconds": 5.28279817,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 5.61528225,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 1.64791785,
+              "initial_seconds": 0.35444129,
+              "integration_seconds": 5.25223317,
+              "frames": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-64.extxyz",
+      "atoms": 64,
+      "input_sha256": "b8dea43ed06f75c21feaf97b9fd16ca54eea957a58ad7bad2cca552ee52c4432",
+      "task": "md",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.52014096,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.7650676,
+              "initial_seconds": 0.22199,
+              "integration_seconds": 0.29151929,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.52467921,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.7650676,
+              "initial_seconds": 0.22746225,
+              "integration_seconds": 0.29095733,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 0.52307925,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.7650676,
+              "initial_seconds": 0.22835021,
+              "integration_seconds": 0.28734883,
+              "frames": 11
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 3.29309121,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.48383248,
+              "initial_seconds": 0.36108379,
+              "integration_seconds": 2.90452204,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 3.04432633,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.48383248,
+              "initial_seconds": 0.36349863,
+              "integration_seconds": 2.66650871,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 3.29845279,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.48383248,
+              "initial_seconds": 0.35619187,
+              "integration_seconds": 2.9280305,
+              "frames": 11
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 11.39262421,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.81658577,
+              "initial_seconds": 0.41086621,
+              "integration_seconds": 10.97181479,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 11.28948371,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.81658577,
+              "initial_seconds": 0.40288754,
+              "integration_seconds": 10.87906288,
+              "frames": 11
+            },
+            {
+              "elapsed_seconds": 11.57607746,
+              "steps": 100,
+              "evaluations": 101,
+              "fmax_ev_per_ang": 2.81658577,
+              "initial_seconds": 0.40065004,
+              "integration_seconds": 11.16472658,
+              "frames": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-4.extxyz",
+      "atoms": 4,
+      "input_sha256": "f0e028e8bf40c4965e10f4950522885f59371d4fbd79a39b8f0d9d21c8ec4207",
+      "task": "gradient",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.21429904,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.00741781,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.21376729,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.00741781,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.2245305,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.00741781,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32) · spin-independent",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 0.33994038,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.20067929,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.34287621,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.20067929,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.33545329,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.20067929,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 0.34391396,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.09756906,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.33815896,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.09756906,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.35206342,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.09756906,
+              "frames": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-32.extxyz",
+      "atoms": 32,
+      "input_sha256": "d41bff3eebd3e26f6bbd1b9ae9ec353dc0775578998c45edc4894f6a72367988",
+      "task": "gradient",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.21425908,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.03945495,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.21522117,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.03945495,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.22768429,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.03945495,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 0.34892967,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.00738019,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.34570129,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.00738019,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.34750671,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.00738019,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 0.36094408,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.86281997,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.36608825,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.86281997,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.36115788,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.86281997,
+              "frames": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-64.extxyz",
+      "atoms": 64,
+      "input_sha256": "b8dea43ed06f75c21feaf97b9fd16ca54eea957a58ad7bad2cca552ee52c4432",
+      "task": "gradient",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.21789096,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.03819055,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.22070221,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.03819055,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.21771383,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.03819055,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 0.36088475,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.74577934,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.35856237,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.74577934,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.35534437,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.74577934,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 0.40107237,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.66393727,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.41262708,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.66393727,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.41242321,
+              "steps": 0,
+              "fmax_ev_per_ang": 0.66393727,
+              "frames": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "si-512-displaced.extxyz",
+      "atoms": 512,
+      "input_sha256": "1632a9c3302e5a64cbb9d436fb064e0c96e7739665100d12213d54271eb5a0d3",
+      "task": "gradient",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.23318763,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.41466565,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.21548804,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.41466565,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.21715162,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.41466565,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 0.52190446,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.59694327,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.49975542,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.59694327,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.50551725,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.59694327,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 0.96354279,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.63510818,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.95006242,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.63510818,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.98621125,
+              "steps": 0,
+              "fmax_ev_per_ang": 1.63510818,
+              "frames": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-4.extxyz",
+      "atoms": 4,
+      "input_sha256": "f0e028e8bf40c4965e10f4950522885f59371d4fbd79a39b8f0d9d21c8ec4207",
+      "task": "cell-optimize",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.21867092,
+              "steps": 0,
+              "evaluations": 1,
+              "fmax_ev_per_ang": 0.00741781,
+              "stress_max_gpa": 0.08396758,
+              "converged": true,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.22038008,
+              "steps": 0,
+              "evaluations": 1,
+              "fmax_ev_per_ang": 0.00741781,
+              "stress_max_gpa": 0.08396758,
+              "converged": true,
+              "frames": 1
+            },
+            {
+              "elapsed_seconds": 0.22324183,
+              "steps": 0,
+              "evaluations": 1,
+              "fmax_ev_per_ang": 0.00741781,
+              "stress_max_gpa": 0.08396758,
+              "converged": true,
+              "frames": 1
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32) · spin-independent",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 0.45178537,
+              "steps": 21,
+              "evaluations": 22,
+              "fmax_ev_per_ang": 0.04353365,
+              "stress_max_gpa": 0.09799011,
+              "converged": true,
+              "frames": 22
+            },
+            {
+              "elapsed_seconds": 0.44918429,
+              "steps": 21,
+              "evaluations": 22,
+              "fmax_ev_per_ang": 0.04353365,
+              "stress_max_gpa": 0.09799011,
+              "converged": true,
+              "frames": 22
+            },
+            {
+              "elapsed_seconds": 0.45284904,
+              "steps": 21,
+              "evaluations": 22,
+              "fmax_ev_per_ang": 0.04353365,
+              "stress_max_gpa": 0.09799011,
+              "converged": true,
+              "frames": 22
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 0.48594762,
+              "steps": 6,
+              "evaluations": 7,
+              "fmax_ev_per_ang": 0.00952616,
+              "stress_max_gpa": 0.04343679,
+              "converged": true,
+              "frames": 7
+            },
+            {
+              "elapsed_seconds": 0.47830554,
+              "steps": 6,
+              "evaluations": 7,
+              "fmax_ev_per_ang": 0.00952616,
+              "stress_max_gpa": 0.04343679,
+              "converged": true,
+              "frames": 7
+            },
+            {
+              "elapsed_seconds": 0.46907312,
+              "steps": 6,
+              "evaluations": 7,
+              "fmax_ev_per_ang": 0.00952616,
+              "stress_max_gpa": 0.04343679,
+              "converged": true,
+              "frames": 7
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-32.extxyz",
+      "atoms": 32,
+      "input_sha256": "d41bff3eebd3e26f6bbd1b9ae9ec353dc0775578998c45edc4894f6a72367988",
+      "task": "optimize",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 0.43854987,
+              "steps": 80,
+              "evaluations": 85,
+              "fmax_ev_per_ang": 0.00019651,
+              "converged": true,
+              "frames": 81
+            },
+            {
+              "elapsed_seconds": 0.43929933,
+              "steps": 80,
+              "evaluations": 85,
+              "fmax_ev_per_ang": 0.00019651,
+              "converged": true,
+              "frames": 81
+            },
+            {
+              "elapsed_seconds": 0.47417558,
+              "steps": 80,
+              "evaluations": 85,
+              "fmax_ev_per_ang": 0.00019651,
+              "converged": true,
+              "frames": 81
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 6.21163221,
+              "steps": 179,
+              "fmax_ev_per_ang": 0.02064217,
+              "converged": true,
+              "frames": 180
+            },
+            {
+              "elapsed_seconds": 7.72269304,
+              "steps": 179,
+              "fmax_ev_per_ang": 0.02064217,
+              "converged": true,
+              "frames": 180
+            },
+            {
+              "elapsed_seconds": 7.47736537,
+              "steps": 179,
+              "fmax_ev_per_ang": 0.02064217,
+              "converged": true,
+              "frames": 180
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 5.80135575,
+              "steps": 99,
+              "evaluations": 104,
+              "fmax_ev_per_ang": 0.00574842,
+              "converged": true,
+              "frames": 100
+            },
+            {
+              "elapsed_seconds": 5.64239912,
+              "steps": 99,
+              "evaluations": 104,
+              "fmax_ev_per_ang": 0.00574842,
+              "converged": true,
+              "frames": 100
+            },
+            {
+              "elapsed_seconds": 5.82387708,
+              "steps": 99,
+              "evaluations": 104,
+              "fmax_ev_per_ang": 0.00574842,
+              "converged": true,
+              "frames": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "au-pd-o-64.extxyz",
+      "atoms": 64,
+      "input_sha256": "b8dea43ed06f75c21feaf97b9fd16ca54eea957a58ad7bad2cca552ee52c4432",
+      "task": "optimize",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 1.61109579,
+              "steps": 158,
+              "evaluations": 170,
+              "fmax_ev_per_ang": 0.00417214,
+              "converged": true,
+              "frames": 159
+            },
+            {
+              "elapsed_seconds": 1.63251638,
+              "steps": 158,
+              "evaluations": 170,
+              "fmax_ev_per_ang": 0.00417214,
+              "converged": true,
+              "frames": 159
+            },
+            {
+              "elapsed_seconds": 1.62766854,
+              "steps": 158,
+              "evaluations": 170,
+              "fmax_ev_per_ang": 0.00417214,
+              "converged": true,
+              "frames": 159
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 24.96434296,
+              "steps": 233,
+              "fmax_ev_per_ang": 0.02387468,
+              "converged": true,
+              "frames": 234
+            },
+            {
+              "elapsed_seconds": 25.545258,
+              "steps": 233,
+              "fmax_ev_per_ang": 0.02387468,
+              "converged": true,
+              "frames": 234
+            },
+            {
+              "elapsed_seconds": 26.92030842,
+              "steps": 233,
+              "fmax_ev_per_ang": 0.02387468,
+              "converged": true,
+              "frames": 234
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 16.35380804,
+              "steps": 135,
+              "evaluations": 140,
+              "fmax_ev_per_ang": 0.00300095,
+              "converged": true,
+              "frames": 136
+            },
+            {
+              "elapsed_seconds": 22.06296721,
+              "steps": 135,
+              "evaluations": 140,
+              "fmax_ev_per_ang": 0.00300095,
+              "converged": true,
+              "frames": 136
+            },
+            {
+              "elapsed_seconds": 16.12245867,
+              "steps": 135,
+              "evaluations": 140,
+              "fmax_ev_per_ang": 0.00300095,
+              "converged": true,
+              "frames": 136
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "geometry": "si-512-displaced.extxyz",
+      "atoms": 512,
+      "input_sha256": "1632a9c3302e5a64cbb9d436fb064e0c96e7739665100d12213d54271eb5a0d3",
+      "task": "optimize",
+      "values": [
+        {
+          "model": "mace-mp-0b3",
+          "engine": {
+            "name": "llmlip.rs",
+            "version": "1929f8ab"
+          },
+          "backend": "Metal FP32 · Hermite 1024",
+          "weights_sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012",
+          "trials": [
+            {
+              "elapsed_seconds": 3.43431508,
+              "steps": 30,
+              "evaluations": 32,
+              "fmax_ev_per_ang": 0.01926368,
+              "converged": true,
+              "frames": 31
+            },
+            {
+              "elapsed_seconds": 3.41774467,
+              "steps": 30,
+              "evaluations": 32,
+              "fmax_ev_per_ang": 0.01926368,
+              "converged": true,
+              "frames": 31
+            },
+            {
+              "elapsed_seconds": 3.50125221,
+              "steps": 30,
+              "evaluations": 32,
+              "fmax_ev_per_ang": 0.01926368,
+              "converged": true,
+              "frames": 31
+            }
+          ]
+        },
+        {
+          "model": "orb-v3-conservative-20-omat",
+          "engine": {
+            "name": "reshiki-mlip",
+            "version": "0.19.0"
+          },
+          "backend": "Apple M4 (Metal FP32)",
+          "weights_sha256": "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
+          "trials": [
+            {
+              "elapsed_seconds": 24.02854325,
+              "steps": 54,
+              "fmax_ev_per_ang": 0.01799003,
+              "converged": true,
+              "frames": 55
+            },
+            {
+              "elapsed_seconds": 25.91328325,
+              "steps": 54,
+              "fmax_ev_per_ang": 0.01799003,
+              "converged": true,
+              "frames": 55
+            },
+            {
+              "elapsed_seconds": 24.32708833,
+              "steps": 54,
+              "fmax_ev_per_ang": 0.01799003,
+              "converged": true,
+              "frames": 55
+            }
+          ]
+        },
+        {
+          "model": "pet-oam-l",
+          "engine": {
+            "name": "reshiki-pet",
+            "version": "0.19.0"
+          },
+          "backend": "Rust · Metal FP32",
+          "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+          "trials": [
+            {
+              "elapsed_seconds": 16.18204133,
+              "steps": 20,
+              "evaluations": 22,
+              "fmax_ev_per_ang": 0.00208584,
+              "converged": true,
+              "frames": 21
+            },
+            {
+              "elapsed_seconds": 16.10418904,
+              "steps": 20,
+              "evaluations": 22,
+              "fmax_ev_per_ang": 0.00208584,
+              "converged": true,
+              "frames": 21
+            },
+            {
+              "elapsed_seconds": 16.61920771,
+              "steps": 20,
+              "evaluations": 22,
+              "fmax_ev_per_ang": 0.00208584,
+              "converged": true,
+              "frames": 21
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "blind_search": {
+    "formula": "AuPdO2",
+    "population": 8,
+    "steps": 120,
+    "seed": 811,
+    "options": ["--space-groups", "--explore", "--live"],
+    "device": "gpu",
+    "runs": {
+      "mace-mp-0b3": [
+        {
+          "wall": 0.7046390837058425,
+          "elapsed": 0.686151917,
+          "workers": 1,
+          "attempts": 8,
+          "evaluations": 311,
+          "retained": 7,
+          "ids": [5, 8, 4, 1, 2, 6, 3],
+          "backend": "Metal FP32 · Hermite 1024",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        },
+        {
+          "wall": 0.6519502075389028,
+          "elapsed": 0.635131417,
+          "workers": 1,
+          "attempts": 8,
+          "evaluations": 311,
+          "retained": 7,
+          "ids": [5, 8, 4, 1, 2, 6, 3],
+          "backend": "Metal FP32 · Hermite 1024",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        },
+        {
+          "wall": 0.6495423335582018,
+          "elapsed": 0.6331715,
+          "workers": 1,
+          "attempts": 8,
+          "evaluations": 311,
+          "retained": 7,
+          "ids": [5, 8, 4, 1, 2, 6, 3],
+          "backend": "Metal FP32 · Hermite 1024",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        }
+      ],
+      "orb-v3-conservative-20-omat": [
+        {
+          "wall": 1.5330464579164982,
+          "elapsed": 1.524907375,
+          "workers": 1,
+          "attempts": 8,
+          "evaluations": 285,
+          "retained": 7,
+          "ids": [5, 8, 3, 4, 1, 6, 2],
+          "backend": "Apple M4 (Metal FP32) · spin-independent",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        },
+        {
+          "wall": 1.5327653335407376,
+          "elapsed": 1.523901833,
+          "workers": 1,
+          "attempts": 8,
+          "evaluations": 285,
+          "retained": 7,
+          "ids": [5, 8, 3, 4, 1, 6, 2],
+          "backend": "Apple M4 (Metal FP32) · spin-independent",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        },
+        {
+          "wall": 1.5316335000097752,
+          "elapsed": 1.523458625,
+          "workers": 1,
+          "attempts": 8,
+          "evaluations": 285,
+          "retained": 7,
+          "ids": [5, 8, 3, 4, 1, 6, 2],
+          "backend": "Apple M4 (Metal FP32) · spin-independent",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        }
+      ],
+      "pet-oam-l": [
+        {
+          "wall": 2.525069042108953,
+          "elapsed": 2.5097678329999997,
+          "workers": 8,
+          "attempts": 8,
+          "evaluations": 230,
+          "retained": 7,
+          "ids": [5, 8, 4, 3, 1, 6, 2],
+          "backend": "Rust · Metal FP32",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        },
+        {
+          "wall": 2.5744408750906587,
+          "elapsed": 2.55979825,
+          "workers": 8,
+          "attempts": 8,
+          "evaluations": 230,
+          "retained": 7,
+          "ids": [5, 8, 4, 3, 1, 6, 2],
+          "backend": "Rust · Metal FP32",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        },
+        {
+          "wall": 2.4400668749585748,
+          "elapsed": 2.423967084,
+          "workers": 8,
+          "attempts": 8,
+          "evaluations": 230,
+          "retained": 7,
+          "ids": [5, 8, 4, 3, 1, 6, 2],
+          "backend": "Rust · Metal FP32",
+          "stopped": {
+            "id": 7,
+            "reason": "volume_limit"
+          }
+        }
+      ]
+    }
+  },
+  "workers": {
+    "1": [
+      {
+        "wall": 5.5415427500000005,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 5.680668459,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 5.602717082999995,
+        "evaluations": 230,
+        "retained": 7
+      }
+    ],
+    "2": [
+      {
+        "wall": 3.578027916,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 3.6798199169999997,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 3.6517752499999965,
+        "evaluations": 230,
+        "retained": 7
+      }
+    ],
+    "4": [
+      {
+        "wall": 3.082907541000001,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 3.2031046250000017,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 2.916828875,
+        "evaluations": 230,
+        "retained": 7
+      }
+    ],
+    "8": [
+      {
+        "wall": 2.573568042,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 2.6104505000000007,
+        "evaluations": 230,
+        "retained": 7
+      },
+      {
+        "wall": 2.635377999999996,
+        "evaluations": 230,
+        "retained": 7
+      }
+    ]
+  },
+  "fixed_cell": {
+    "development": {
+      "inputs": 20,
+      "repeats": 4,
+      "reference": "adaptive",
+      "setup": {
+        "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+        "device": "metal",
+        "site_reuse": true,
+        "level": "normal",
+        "max_steps": 300
+      },
+      "totals": {
+        "anc": {
+          "converged": 20,
+          "evaluations": 1008.0,
+          "extra": 37.0,
+          "seconds": 77.7845162495,
+          "native_seconds": 77.3309580195,
+          "common": 20,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 2,
+          "lower_by_1_mev": 0,
+          "rms_under_0_1_ang": 16
+        },
+        "fixed30": {
+          "converged": 20,
+          "evaluations": 926.0,
+          "extra": 67.0,
+          "seconds": 68.9107778155,
+          "native_seconds": 68.64110341,
+          "common": 20,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 2,
+          "lower_by_1_mev": 0,
+          "rms_under_0_1_ang": 16
+        },
+        "adaptive": {
+          "converged": 20,
+          "evaluations": 764.0,
+          "extra": 34.0,
+          "seconds": 58.247330875500005,
+          "native_seconds": 58.056979774,
+          "common": 20,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 0,
+          "lower_by_1_mev": 0,
+          "rms_under_0_1_ang": 20
+        },
+        "lbfgs": {
+          "converged": 20,
+          "evaluations": 635.0,
+          "extra": 27.0,
+          "seconds": 49.4993236675,
+          "native_seconds": 49.356804907000004,
+          "common": 20,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 3,
+          "lower_by_1_mev": 0,
+          "rms_under_0_1_ang": 15
+        }
+      }
+    },
+    "validation": {
+      "inputs": 18,
+      "repeats": 4,
+      "reference": "adaptive",
+      "setup": {
+        "weights_sha256": "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
+        "device": "metal",
+        "site_reuse": true,
+        "level": "normal",
+        "max_steps": 300
+      },
+      "totals": {
+        "anc": {
+          "converged": 18,
+          "evaluations": 776.0,
+          "extra": 20.0,
+          "seconds": 41.793497459,
+          "native_seconds": 41.683516654499996,
+          "common": 18,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 2,
+          "lower_by_1_mev": 1,
+          "rms_under_0_1_ang": 10
+        },
+        "fixed30": {
+          "converged": 18,
+          "evaluations": 700.0,
+          "extra": 36.0,
+          "seconds": 37.087923479,
+          "native_seconds": 37.004216882,
+          "common": 18,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 2,
+          "lower_by_1_mev": 1,
+          "rms_under_0_1_ang": 11
+        },
+        "adaptive": {
+          "converged": 18,
+          "evaluations": 697.0,
+          "extra": 32.0,
+          "seconds": 32.014032751,
+          "native_seconds": 31.9632253245,
+          "common": 18,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 0,
+          "lower_by_1_mev": 0,
+          "rms_under_0_1_ang": 18
+        },
+        "lbfgs": {
+          "converged": 18,
+          "evaluations": 524.0,
+          "extra": 26.0,
+          "seconds": 27.039348833000002,
+          "native_seconds": 27.0000065195,
+          "common": 18,
+          "method_only": 0,
+          "reference_only": 0,
+          "higher_by_1_mev": 2,
+          "lower_by_1_mev": 1,
+          "rms_under_0_1_ang": 12
+        }
+      }
+    },
+    "example": {
+      "file": "mid.extxyz",
+      "atoms": 32,
+      "methods": {
+        "anc": {
+          "converged": true,
+          "failed_repeats": [],
+          "switches": [null, null, null, null],
+          "steps": 99.0,
+          "evaluations": 104.0,
+          "extra": 4.0,
+          "seconds": 6.0466011875,
+          "native_seconds": 6.0084176475,
+          "common": 4,
+          "delta_mev_atom": 0.15634446344314767,
+          "rms_ang": 0.21103632884213736,
+          "max_ang": 0.7379653128516949,
+          "energy_ev": -143.34174560696187,
+          "fmax_ev_per_ang": 0.005748423419070877,
+          "status": ["Converged"],
+          "same_trajectory_counts": true
+        },
+        "fixed30": {
+          "converged": true,
+          "failed_repeats": [],
+          "switches": [30, 30, 30, 30],
+          "steps": 67.0,
+          "evaluations": 68.0,
+          "extra": 0.0,
+          "seconds": 3.9718374585,
+          "native_seconds": 3.953975355,
+          "common": 4,
+          "delta_mev_atom": 0.0003860037818270712,
+          "rms_ang": 0.13988523165165928,
+          "max_ang": 0.4910046722878444,
+          "energy_ev": -143.34673627767103,
+          "fmax_ev_per_ang": 0.00080155955576915,
+          "status": ["Converged"],
+          "same_trajectory_counts": true
+        },
+        "adaptive": {
+          "converged": true,
+          "failed_repeats": [],
+          "switches": [32, 32, 32, 32],
+          "steps": 61.0,
+          "evaluations": 62.0,
+          "extra": 0.0,
+          "seconds": 3.62600675,
+          "native_seconds": 3.6140191645,
+          "common": 4,
+          "delta_mev_atom": 0.0,
+          "rms_ang": 0.0,
+          "max_ang": 0.0,
+          "energy_ev": -143.34674862979205,
+          "fmax_ev_per_ang": 0.0022112280754147044,
+          "status": ["Converged"],
+          "same_trajectory_counts": true
+        },
+        "lbfgs": {
+          "converged": true,
+          "failed_repeats": [],
+          "switches": [0, 0, 0, 0],
+          "steps": 40.0,
+          "evaluations": 42.0,
+          "extra": 1.0,
+          "seconds": 2.4915774585,
+          "native_seconds": 2.4811191260000003,
+          "common": 4,
+          "delta_mev_atom": 1.6086397463510593,
+          "rms_ang": 0.34357246005090625,
+          "max_ang": 1.22575577548231,
+          "energy_ev": -143.2952721579088,
+          "fmax_ev_per_ang": 0.0036358269569750534,
+          "status": ["Converged"],
+          "same_trajectory_counts": true
+        }
+      },
+      "sha256": "cb75e52700dedbb842d94fd683e3adca8f5309048865f125838f4be6cba23218",
+      "initial_energy_range_ev": 0.0,
+      "components": {
+        "input": [24, 8],
+        "anc": [24, 6, 2],
+        "fixed30": [24, 6, 2],
+        "adaptive": [24, 6, 2],
+        "lbfgs": [24, 8]
+      }
+    },
+    "protocol": "PET-OAM-L on Metal, FP32. Sum of per-input medians, four warm runs in cyclic order. Costs count rejected trials and exclude initial loading and one warmup. Validation covers the first 18 complete comparisons out of 24 scheduled. Unfinished and unrun cases are excluded. The three-model timings are from an earlier release build."
+  }
+}

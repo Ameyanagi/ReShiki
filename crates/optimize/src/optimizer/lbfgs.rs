@@ -15,8 +15,10 @@ struct Pair {
 }
 
 #[derive(Default)]
-pub(super) struct Lbfgs {
+pub struct Lbfgs {
     pairs: VecDeque<Pair>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) crystal: Option<super::crystal::CrystalMetric>,
 }
 
 impl Lbfgs {
@@ -42,6 +44,57 @@ impl Lbfgs {
     }
 
     pub fn direction(&mut self, g: &[f64], rigid: &[Vec<f64>]) -> Option<Vec<f64>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.crystal.is_some() {
+            return self.direction_scaled(g, rigid, 3.);
+        }
+        self.direction_scaled(g, rigid, 2.)
+    }
+
+    /// Use a problem-specific initial inverse stiffness before curvature is available.
+    pub fn direction_scaled(
+        &mut self,
+        g: &[f64],
+        rigid: &[Vec<f64>],
+        initial: f64,
+    ) -> Option<Vec<f64>> {
+        let mut q = self.two_loop(g, rigid, initial)?;
+        let largest = q
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|atom| norm(atom))
+            .fold(0., f64::max);
+        if largest > 0.3 {
+            q.iter_mut().for_each(|v| *v *= 0.3 / largest);
+        }
+        Some(q)
+    }
+
+    /// Simultaneous atomic (Å) and scaled strain coordinates. The caller
+    /// enforces separate physical bounds on the two parts of the proposal.
+    /// Supply the scale for homogeneous Cartesian bulk strain. Use None for
+    /// a separate strain block, e.g. when strain is in a local slab frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn cell_direction(
+        &mut self,
+        gradient: &[f64],
+        positions: &[[f64; 3]],
+        cell: [[f64; 3]; 3],
+        free: &[bool],
+        bulk_scale: Option<f64>,
+        initial: f64,
+    ) -> Option<Vec<f64>> {
+        if self.crystal.as_ref().map_or(self.pairs.is_empty(), |m| {
+            m.stale(positions.as_flattened(), cell)
+        }) {
+            self.crystal =
+                super::crystal::CrystalMetric::variable(positions, cell, free, bulk_scale);
+        }
+        self.two_loop(gradient, &[], initial)
+    }
+
+    fn two_loop(&mut self, g: &[f64], rigid: &[Vec<f64>], initial: f64) -> Option<Vec<f64>> {
         // Nocedal & Wright, Numerical Optimization (2nd ed.), Algorithm 7.4 [Nocedal2006Numerical].
         let mut q = g.to_vec();
         let mut alphas = Vec::with_capacity(self.pairs.len());
@@ -52,7 +105,22 @@ impl Lbfgs {
                 *v -= a * y;
             }
         }
-        let gamma = self.pairs.back().map_or(2., |p| p.ys / p.yy);
+        // H0 = γ P⁻¹. Match the scalar step size on the first iteration,
+        // then fit γ from the most recent secant in the same metric.
+        let scalar = || self.pairs.back().map_or(initial, |p| p.ys / p.yy);
+        #[cfg(not(target_arch = "wasm32"))]
+        let gamma = if let Some(metric) = &self.crystal {
+            q = metric.solve(&q);
+            self.pairs
+                .back()
+                .map_or(initial * metric.mean_diagonal, |p| {
+                    p.ys / dot(&p.y, &metric.solve(&p.y))
+                })
+        } else {
+            scalar()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let gamma = scalar();
         q.iter_mut().for_each(|v| *v *= gamma);
         for (pair, a) in self.pairs.iter().zip(alphas.into_iter().rev()) {
             let b = dot(&pair.y, &q) / pair.ys;
@@ -65,16 +133,7 @@ impl Lbfgs {
         let slope = dot(g, &q);
         if !slope.is_finite() || slope >= 0. {
             self.clear();
-            q.iter_mut().zip(g).for_each(|(v, g)| *v = -2. * g);
-        }
-        let largest = q
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|atom| norm(atom))
-            .fold(0., f64::max);
-        if largest > 0.3 {
-            q.iter_mut().for_each(|v| *v *= 0.3 / largest);
+            q.iter_mut().zip(g).for_each(|(v, g)| *v = -initial * g);
         }
         let slope = dot(g, &q);
         (slope.is_finite() && slope < 0.).then_some(q)
