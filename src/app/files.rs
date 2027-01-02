@@ -66,15 +66,19 @@ pub(super) const SAVE_AS: &str = if cfg!(target_arch = "wasm32") {
 };
 
 /// The formats Save as offers, by extension and native picker label.
-pub(super) const SAVE_FORMATS: [(&str, &str); 4] = [
+type SaveFormats = [(&'static str, &'static str); 7];
+const SAVE_FORMATS: SaveFormats = [
     (reshiki::compatibility::NATIVE_EXTENSION, "ReShiki (.rsk)"),
     ("cdxml", "ChemDraw (.cdxml)"),
     ("cdx", "ChemDraw (.cdx)"),
     ("mol", "MOL (.mol)"),
+    ("mol2", "MOL2 structure copy (.mol2)"),
+    ("sdf", "SDF copy, one record (.sdf)"),
+    ("pdb", "PDB structure copy (.pdb)"),
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_formats(chemdraw: crate::appearance::ChemDrawFormat) -> [(&'static str, &'static str); 4] {
+fn save_formats(chemdraw: crate::appearance::ChemDrawFormat) -> SaveFormats {
     let mut formats = SAVE_FORMATS;
     if chemdraw == crate::appearance::ChemDrawFormat::Cdx {
         formats.swap(1, 2);
@@ -82,13 +86,22 @@ fn save_formats(chemdraw: crate::appearance::ChemDrawFormat) -> [(&'static str, 
     formats
 }
 
-/// The format of a ChemDraw or MOL file, which Save can write back in place.
-pub(super) fn kept_format(path: &std::path::Path) -> Option<&'static str> {
+fn exchange_format(path: &std::path::Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?;
     SAVE_FORMATS[1..]
         .iter()
         .map(|(format, _)| *format)
         .find(|format| extension.eq_ignore_ascii_case(format))
+}
+
+fn structure_copy(format: &str) -> bool {
+    matches!(format, "mol2" | "sdf" | "pdb")
+}
+
+/// Only ChemDraw and MOL can become the tab's file. Other structure
+/// formats are copies, since even an SD file's record boundaries are lost.
+pub(super) fn kept_format(path: &std::path::Path) -> Option<&'static str> {
+    exchange_format(path).filter(|format| !structure_copy(format))
 }
 
 /// What each save format keeps of a drawing.
@@ -98,6 +111,8 @@ fn format_keeps(format: &str) -> &'static str {
             "ReShiki keeps the drawing and calculation results."
         }
         "mol" => "MOL keeps the structure only.",
+        "sdf" => "One structure record without SD data fields.",
+        "mol2" | "pdb" => "Structure only. No isotope labels or stereo wedges.",
         _ => "ChemDraw keeps most of the drawing.",
     }
 }
@@ -344,11 +359,11 @@ fn save_as_target(path: &std::path::Path, selected: Option<&str>) -> Result<Path
             if extension
                 .to_str()
                 .is_some_and(reshiki::compatibility::is_native_extension)
-                || kept_format(path).is_some() =>
+                || exchange_format(path).is_some() =>
         {
             Ok(path.to_owned())
         }
-        Some(_) => Err("Choose a ReShiki, CDXML, CDX or MOL file name".into()),
+        Some(_) => Err("Choose a ReShiki, CDXML, CDX, MOL, MOL2, SDF or PDB file name".into()),
     }
 }
 
@@ -458,7 +473,7 @@ async fn pick_linux_save_as(
     parent: Option<ashpd::WindowIdentifier>,
     name: String,
     directory: Option<PathBuf>,
-    formats: [(&'static str, &'static str); 4],
+    formats: SaveFormats,
     fallback: rfd::AsyncFileDialog,
 ) -> Result<Option<(PathBuf, Option<&'static str>)>, String> {
     use ashpd::desktop::{
@@ -800,6 +815,8 @@ impl BrowserFile {
 
 #[derive(Debug, Clone)]
 pub enum Saved {
+    #[cfg(not(target_arch = "wasm32"))]
+    StructureCopy(PathBuf),
     Written(Written),
     Conflict(TabId),
 }
@@ -1789,6 +1806,18 @@ impl super::App {
             self.cancel_close();
         }
         match result {
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(Some(Saved::StructureCopy(path))) => {
+                self.cancel_close();
+                self.pending = None;
+                self.file_export_succeeded(&path);
+                self.status = export_status(&path, &[], false);
+                self.status.push_str(" · Structure only");
+                if self.dirty() {
+                    self.status.push_str(" · Save as .rsk to keep your edits");
+                }
+                self.error = false;
+            }
             Ok(Some(Saved::Conflict(owner))) => {
                 self.cancel_close();
                 self.pending = None;
@@ -2315,7 +2344,8 @@ impl super::App {
             }
         };
         self.select_tab(index);
-        if kept_format(&path).is_none() && self.xtb_size_question(Message::SaveAsPath(path.clone()))
+        if exchange_format(&path).is_none()
+            && self.xtb_size_question(Message::SaveAsPath(path.clone()))
         {
             return Task::none();
         }
@@ -2592,10 +2622,17 @@ impl super::App {
                         .as_ref()
                         .filter(|binding| binding.same_path(&path))
                         .map_or(path.clone(), |binding| binding.path.clone());
-                    if let Some((owner, _)) = open_paths
-                        .into_iter()
-                        .find(|(id, other)| *id != tab && crate::session::same_file(other, &path))
-                    {
+                    let exchange = exchange_format(&path);
+                    if exchange.is_some() && export_snapshot.has_smarts() {
+                        return Err("Save as .rsk to keep the SMARTS query".into());
+                    }
+                    let copy = exchange.filter(|format| structure_copy(format));
+                    if let Some((owner, _)) = open_paths.into_iter().find(|(id, other)| {
+                        (*id != tab || copy.is_some()) && crate::session::same_file(other, &path)
+                    }) {
+                        if owner == tab {
+                            return Err("Choose another name for the structure copy".into());
+                        }
                         return Ok(Some(Saved::Conflict(owner)));
                     }
                     // A drawing kept in a GitHub repository is shared: each
@@ -2608,8 +2645,8 @@ impl super::App {
                     let github = false;
                     let view = view.filter(|_| !github);
                     // A ChemDraw or MOL file is written by the chemistry engine.
-                    let (exported, export_history, warnings) = match kept_format(&path) {
-                        Some(format) => {
+                    let (exported, export_history, warnings) = match exchange {
+                        Some(format) if copy.is_none() => {
                             // History opens native drawings, including for working copies saved in other formats.
                             let history = github.then(|| std::sync::Arc::clone(&export_snapshot));
                             let (bytes, warnings) = reshiki::formats::write_with_details(
@@ -2621,13 +2658,16 @@ impl super::App {
                             .await?;
                             (Some(bytes), history, warnings)
                         }
-                        None => (None, None, Vec::new()),
+                        _ => (None, None, Vec::new()),
                     };
                     let saved = reshiki::task::spawn_blocking(move || {
-                        let native = exported.is_none();
-                        let bytes = match exported {
-                            Some(bytes) => bytes,
-                            None => save_snapshot.file_json_with_view(view)?,
+                        let native = exchange.is_none();
+                        let bytes = match (copy, exported) {
+                            (Some(format), _) => {
+                                reshiki::structure_files::write(&save_snapshot, format)?
+                            }
+                            (_, Some(bytes)) => bytes,
+                            (_, None) => save_snapshot.file_json_with_view(view)?,
                         };
                         #[cfg(any(windows, target_os = "linux"))]
                         let _target_owner = if office.as_ref().is_some_and(|binding| {
@@ -2662,20 +2702,23 @@ impl super::App {
                             #[cfg(not(windows))]
                             write(&path, &bytes)?;
                         }
+                        if copy.is_some() {
+                            return Ok(Saved::StructureCopy(path));
+                        }
                         let history = github.then(|| match export_history {
                             Some(doc) => doc.file_json(),
                             None => Ok(bytes),
                         });
-                        Ok(Written {
+                        Ok(Saved::Written(Written {
                             path,
                             fingerprint,
                             history,
                             warnings,
-                        })
+                        }))
                     })
                     .await
                     .map_err(|error| error.to_string())??;
-                    Ok(Some(Saved::Written(saved)))
+                    Ok(Some(saved))
                 }
             },
             move |result| {

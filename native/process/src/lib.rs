@@ -34,6 +34,13 @@ mod windows;
 #[cfg(windows)]
 pub use windows::Child;
 
+impl Child {
+    /// Wait for output or diagnostics, bounded by the supervision interval.
+    pub fn wait_for_output(&self, timeout: std::time::Duration) -> io::Result<()> {
+        self.wait_for_io(timeout, false)
+    }
+}
+
 /// Spawn a trusted direct executable with limits applied before it executes.
 /// Always supplies three pipes; pipe operations return WouldBlock rather than
 /// waiting. After observing this worker's exit on Windows, reads return EOF

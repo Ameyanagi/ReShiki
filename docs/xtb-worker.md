@@ -154,6 +154,7 @@ computes leave the session open at its last successful geometry.
 | `positions`   | Optional replacement geometry, one finite row per atom, in `units`.                                                                                                                                    |
 | `cell_ang`    | Optional MLIP cell override in Å for this request only. Coordinates supplied with an override are temporary too. Periodic Hessians are unsupported.                                                    |
 | `gradient`    | `true` adds the gradient (Eh/bohr).                                                                                                                                                                    |
+| `md_step`     | Optional boolean, default `false`. Set to `true` on consecutive MD gradients, including step zero, to enable the GFN2-xTB predictor.                                                                   |
 | `hessian`     | `null` (default) or an object with optional `masses_amu` and `thermo`. At most 682 atoms. Adds the gradient, the Hessian, dipole derivatives when available, vibrational analysis and thermochemistry. |
 | `bond_orders` | `true` adds Mayer–Wiberg bond orders (SCF methods).                                                                                                                                                    |
 | `orbitals`    | `"none"` (default), `"levels"` (energies and occupations), `"all"` (also every coefficient row and the basis) or `{ "rows": [i, …] }` (strictly increasing zero-based MO indices). SCF methods.        |
@@ -174,11 +175,32 @@ same numbers. For the g-xTB solvent composite it keeps the requested settings
 and the component energies; the per-part settings stay in `Computed` (qcdata
 has no field for them yet).
 
-Each SCF starts from the previous geometry's converged wavefunction in the
+By default each SCF reuses the previous geometry's converged wavefunction in the
 same session (axtb's `restart: previous`), whatever geometries the optimizer
 tried before, so a rejected trial geometry only changes the starting guess.
 `scf.start` in the result says where the SCF started (`previous`, or the
 method's own start `eeq`, `sad`, `eeq-bc`).
+
+For GFN2-xTB MD, the native MD driver sets `open.scf.accuracy` to 0.01
+unless the caller supplied an accuracy. This sets both integral screening
+and SCF convergence before the first step. The `md_step` flag alone leaves
+the accuracy of an open session unchanged.
+
+For closed-shell GFN2-xTB MD, the worker keeps up to three converged sets of
+shell charges, atomic dipoles and quadrupoles. From the third gradient onward,
+it fits the new displacement to the last two displacements and uses the same
+coefficients to extrapolate the electronic moments. `scf.start` reports
+`predicted` when that guess led to convergence. The engine still evaluates
+the energy and gradient at the new positions with the same SCF tolerances.
+With default `axtb` conventions and at least 200 basis functions, a predicted
+start mixes 60% of the SCF residual instead of the usual 40%. A failed warm
+start retains axtb's fresh-start fallback with ordinary mixing. This setting
+applies only to the current predicted gradient.
+
+A stationary step, a turn greater than 45 degrees or an atomic displacement
+above 0.3 bohr skips prediction. A failed request, a non-MD calculation,
+a retry at different settings or a missing or near-degenerate orbital gap
+clears the predictor history. The predictor never stores orbital matrices.
 
 ### `Computed`
 
@@ -340,19 +362,46 @@ calculation, and that convert the canonical orbitals to Molden's spherical
 order with `reshiki_qcdata::mo_to_molden` and compare them with axtb's
 spherical Molden output.
 
+## CPU calculations on macOS
+
+For Orb models, `--device cpu` uses Apple Accelerate for dense matrix
+multiplication on both Intel and Apple Silicon Macs. GPU jobs also use
+Accelerate for layers that run on the CPU. The worker reports
+`CPU (Apple Accelerate)` for CPU inference. Accelerate chooses its own
+BLAS threading independently of the worker's Rayon thread count.
+
+The xTB worker uses the pinned axtb fork's Accelerate feature. On macOS
+15 or later, the self-consistent field (SCF) eigensolver uses Apple's
+system LAPACK for matrices with at least 200 basis functions. This is a
+basis-size threshold, so two molecules with the same atom count can use
+different solvers. Smaller systems, macOS 14 and failed LAPACK calls
+use faer. GFN-FF has no SCF step.
+
+Accelerate also builds the symmetric density matrix directly from the
+occupied columns when all included occupations equal two. Fractional
+occupations keep the weighted product. Each Accelerate call uses
+single-threaded BLAS and restores the previous setting afterward. Other
+calculation stages still use the requested worker threads. No separate
+BLAS installation is required.
+
 ## Lifecycle, deadlines and cancellation
 
 - The client starts the worker through the native process supervisor
   (`native/process`): its own process group or job, three pipes, CPU-time,
   resident-memory, address-space (Linux) and file-size limits. Defaults: 2 GiB
   heap budget, 3 GiB resident memory, one hour of CPU time for the whole
-  session, 64 GiB address space on Linux, and 1 MiB file size. The client
+  session, 64 GiB address space on Linux, and 64 MiB file size. The client
   takes the `open` request's heap budget from its session limits. The client
   removes `AXTB_LAPACK` and `AXTB_LAPACK_BLAS` from the worker's environment
-  so it uses axtb's built-in eigensolver. On Unix, an engine-enabled worker
+  so a parent process cannot choose a different LAPACK library. On Unix, an engine-enabled worker
   started with either variable set re-executes itself with both removed and
   keeps its arguments and standard streams. If re-execution fails, `open`
   returns `unavailable` and names both variables in the error message.
+- MD, cell relaxation and newly launched geometry optimization workers budget
+  one CPU hour per thread for each started block of 1,000 requested steps,
+  up to 1,000 blocks. The OS adds CPU time across threads. This budget is
+  separate from the timeout for any one request. CLI transition-state searches
+  use the same budget with 100 evaluations per band image as the estimate.
 - A client session stays on the thread that started it. On Linux the worker
   receives a parent-death signal if that thread exits. A `Cancel` handle can
   be shared with other threads.
@@ -423,8 +472,9 @@ fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), E
 | Requests per session        | no fixed count; CPU-time limit              |
 
 The worker advertises the shared scientific frame size for energy, gradients,
-optimization, molecular dynamics and conformer jobs. Both xTB and ML potentials
-use this path. Clients also honor a smaller limit advertised by an older worker.
+optimization, molecular dynamics and conformer jobs. xTB and Orb models
+use this path. [Native MACE Metal](mace-metal.md) runs in the ReShiki process.
+Clients also honor a smaller limit advertised by an older worker.
 The frame size is a data limit. Actual capacity depends on the model, available
 memory, worker budgets, timeout and requested outputs.
 
@@ -435,6 +485,10 @@ the bundled axtb engine assumes point group C1. Supply `thermo.symmetry_number`
 to override its default rotational symmetry number of 1 for thermochemistry.
 
 ## Command line
+
+For runnable xTB and MLIP examples, see [Calculations from the command
+line](cli-calculations.md). Use [`simulate`](agent-cli.md#simulate) for
+molecular dynamics and periodic cells.
 
 `calc` is a CLI-only command.
 
@@ -593,7 +647,8 @@ The warning leaves the calculation's exit status unchanged. A refused method ×
 task combination exits 1 with qcdata's message. In a build without xTB the CLI
 prints `reshiki: xTB is not included in this build` on stderr and exits 1.
 
-`ts` uses single-threaded GFN2-xTB worker sessions for gas-phase
-transition-state searches. It independently requests a Hessian analysis at
-the final geometry and reports both the search and worker spectra.
+`ts` uses GFN2-xTB, g-xTB or OrbMol-v2 FP32 for XYZ transition-state
+searches. The xTB methods also support ALPB or GBSA solvent. The command requests
+a separate Hessian analysis at the final geometry and reports both the
+search and worker spectra.
 [Transition-state command](agent-cli.md#ts)

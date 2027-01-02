@@ -415,6 +415,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Attachment(..)
                 | Action::DepthBonds
                 | Action::RingArc
+                | Action::ImplicitSmartsBond
                 | Action::StereoGroup(_)
                 | Action::RenumberStereoGroups => None,
             }
@@ -595,7 +596,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
-                Action::OrbitalFinished(..) => Some(Completion::Studio3d),
+                Action::OrbitalFinished(..) | Action::MdProgress(..) => Some(Completion::Studio3d),
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::RunOrbitals
                 | Action::SelectOrbital(..)
@@ -768,6 +769,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetFmaxInput(..)
                 | Action::SetStepsInput(..)
                 | Action::SetTempInput(..)
+                | Action::UseHeatCoolExample
+                | Action::SetMdScheduleInput(..)
+                | Action::SetMdTimestepInput(..)
                 | Action::SetWorkerCmd(..)
                 | Action::TestMlipWorker
                 | Action::CopyWorkerCmd

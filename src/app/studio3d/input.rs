@@ -375,6 +375,11 @@ pub(super) fn generate_files(
     }
     structure.validate_elements()?;
     if input.format.is_periodic_code() {
+        if compute.custom_md_protocol() {
+            return Err(
+                "VASP and QE export require a blank MD schedule and a 1 fs time step.".into(),
+            );
+        }
         if compute.task == ComputeTask::CellOpt && structure.cell.is_none() {
             return Err("Enable a unit cell before exporting a cell relaxation. Choose a fixed-cell optimization to keep molecular vacuum padding.".into());
         }
@@ -1554,6 +1559,18 @@ pub(super) fn trajectory_xyz(
         if let Some(energy) = frame.energy_ev {
             let _ = write!(out, " energy={energy}");
         }
+        if let Some(step) = frame.md_step {
+            let _ = write!(out, " step={step}");
+        }
+        if let Some(time) = frame.time_fs {
+            let _ = write!(out, " time_fs={time}");
+        }
+        if let Some(temperature) = frame.temperature_k {
+            let _ = write!(out, " temperature_k={temperature}");
+        }
+        if let Some(target) = frame.target_temperature_k {
+            let _ = write!(out, " target_temperature_k={target}");
+        }
         out.push('\n');
         for (i, (atom, [x, y, z])) in structure.atoms.iter().zip(&frame.coords).enumerate() {
             let _ = write!(out, "{} {x} {y} {z}", atom.xyz_species());
@@ -1952,7 +1969,7 @@ mod tests {
         let s = Structure::preset(Preset::NaCl);
         let compute = ComputeConfig {
             task: ComputeTask::MolecularDynamics,
-            steps_input: "37".into(),
+            md_steps_input: Some("37".into()),
             temp_k_input: "425.5".into(),
             ..Default::default()
         };

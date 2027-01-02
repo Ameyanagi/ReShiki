@@ -2059,3 +2059,52 @@ fn studio_documents_always_open_and_cannot_be_inserted_as_native_drawings() {
         ));
     }
 }
+
+#[tokio::test]
+async fn smarts_input_edits_predicates_and_preserves_them_across_undo_and_reopen()
+-> Result<(), String> {
+    use crate::app::{atom_text, inspector};
+    use iced::futures::StreamExt;
+    use reshiki::bonds::BondPreset;
+
+    let mut app = ready();
+    app.engine = LocalEngine::in_process();
+    let _ = app.update(Message::Imports(Action::InputKind(InputKind::Smarts)));
+    let _ = app.update(Message::Imports(Action::ReplaceText(
+        "[#6;R](=[#8])".into(),
+    )));
+    let mut stream = iced_runtime::task::into_stream(app.update(Message::InsertInput))
+        .ok_or("Missing SMARTS import task")?;
+    while let Some(event) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = event {
+            let _ = app.update(message);
+        }
+    }
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(reshiki::smarts::write(&app.tab.doc)?, "[#6;R]=[#8]");
+    let carbon = app.tab.doc.atoms[0].id;
+    app.tab.selected = vec![carbon];
+    let _ = app.update(Message::AtomText(atom_text::Action::Begin(None)));
+    for token in ["C=C", "[#6;!R]"] {
+        let _ = app.update(Message::AtomText(atom_text::Action::Input(token.into())));
+        let _ = app.update(Message::AtomText(atom_text::Action::Apply));
+        if token == "C=C" {
+            assert!(app.tab.atom_text.is_some());
+            assert_eq!(reshiki::smarts::write(&app.tab.doc)?, "[#6;R]=[#8]");
+        }
+    }
+    assert!(app.tab.atom_text.is_none());
+    let reopened = Document::from_native_file(&app.tab.doc.file_json()?)?;
+    assert_eq!(reshiki::smarts::write(&reopened)?, "[#6;!R]=[#8]");
+    let _ = app.update(Message::Undo);
+    assert_eq!(reshiki::smarts::write(&app.tab.doc)?, "[#6;R]=[#8]");
+    let _ = app.update(Message::Redo);
+    app.tab.selected = app.tab.doc.all_ids();
+    let _ = app.update(Message::ApplyBondPreset(BondPreset::Single));
+    assert_eq!(reshiki::smarts::write(&app.tab.doc)?, "[#6;!R]-[#8]");
+    let _ = app.update(Message::InspectorAction(
+        inspector::Action::ImplicitSmartsBond,
+    ));
+    assert_eq!(reshiki::smarts::write(&app.tab.doc)?, "[#6;!R][#8]");
+    Ok(())
+}

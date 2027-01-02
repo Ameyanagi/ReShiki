@@ -231,6 +231,14 @@ impl BondPreset {
         } else {
             bond.ring_arc = false;
             bond.projection = false;
+            if let Some(token) = &mut bond.smarts
+                && (bond.order != order || self == Self::Single)
+            {
+                // Unsupported orders fail document validation.
+                if let Some(explicit) = crate::chemistry::smarts::explicit_bond(order) {
+                    *token = explicit.into();
+                }
+            }
             bond.order = order;
         }
         bond.display = if bond.is_dative()
@@ -597,6 +605,7 @@ impl Bond {
             z_order: 0,
             indicator: Default::default(),
             cip_label: None,
+            smarts: None,
             undefined_stereo: false,
             a,
             b,

@@ -354,6 +354,11 @@ pub fn prepare_at(document: &Document, positions: &[Point3]) -> Result<Molecule,
 }
 
 fn prepare_input(document: &Document, input: Input) -> Result<Molecule, Error> {
+    if document.has_smarts() {
+        return Err(invalid(
+            "SMARTS predicates describe a query and have no molecular properties.",
+        ));
+    }
     if crate::models3d::crystal::touches(document, &[]) {
         return Err(Error::DistanceBonds);
     }

@@ -624,6 +624,9 @@ fn admission_error(error: Error) -> ResponseError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Compute {
+    /// Consecutive MD gradient. Allow the GFN2 worker to predict the SCF starting moments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub md_step: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub positions: Option<Vec<[f64; 3]>>,
     pub units: Units,
@@ -640,9 +643,21 @@ pub struct Compute {
     pub cell_ang: Option<[[f64; 3]; 3]>,
 }
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "engine"))]
+impl Compute {
+    pub(crate) fn can_predict(&self, method: Method, uhf: u32) -> bool {
+        self.md_step
+            && self.gradient
+            && self.hessian.is_none()
+            && method == Method::Gfn2
+            && uhf == 0
+    }
+}
+
 impl Default for Compute {
     fn default() -> Self {
         Self {
+            md_step: false,
             positions: None,
             units: Units::Bohr,
             gradient: false,
@@ -734,6 +749,28 @@ pub struct Engine {
     pub license: String,
     pub source: String,
     pub rev: String,
+}
+
+pub(crate) fn mlip_engine_info() -> Engine {
+    Engine {
+        name: "reshiki-mlip".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        license: "MIT OR Apache-2.0".into(),
+        source: "https://github.com/Ameyanagi/ReShiki".into(),
+        rev: "reshiki-mlip".into(),
+    }
+}
+
+impl Hello {
+    /// A combined worker advertises axtb at startup. MLIP jobs use the
+    /// native ML engine even when both methods are compiled in.
+    pub fn engine_for(&self, method: Method) -> Option<Engine> {
+        if method == Method::Mlip && self.methods.contains(&method) {
+            Some(mlip_engine_info())
+        } else {
+            self.engine.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

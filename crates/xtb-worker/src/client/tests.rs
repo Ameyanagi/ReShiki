@@ -960,3 +960,20 @@ fn mlip_failed_hybrid_fallback_is_accepted_while_unexpected_method_is_rejected()
         Some(reshiki_qcdata::XtbMethod::Gfn2Xtb);
     assert!(validate_settings(&result, &opened(), &input).is_err());
 }
+
+#[test]
+fn predicted_start_requires_a_closed_shell_gfn2_md_gradient() {
+    let mut result = computed(Some(vec![[0.; 3]; 2]));
+    result.scf.as_mut().unwrap().start = "predicted".into();
+    let mut step = Compute {
+        gradient: true,
+        ..request()
+    };
+    assert!(validate(&result, &step).is_err());
+    step.md_step = true;
+    assert!(validate(&result, &step).is_ok());
+    assert!(!step.can_predict(Method::Gxtb, 0));
+    assert!(!step.can_predict(Method::Gfn2, 1));
+    step.hessian = Some(Default::default());
+    assert!(!step.can_predict(Method::Gfn2, 0));
+}

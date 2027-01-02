@@ -57,6 +57,15 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// CPU time is cumulative across requests and threads. Allow one hour per
+    /// thread per thousand steps while retaining the per-request deadlines.
+    pub fn for_trajectory(threads: u32, steps: usize) -> Self {
+        let mut limits = Self::default();
+        let batches = steps.div_ceil(1000).clamp(1, 1000) as u64;
+        limits.cpu_seconds *= u64::from(threads.max(1)) * batches;
+        limits
+    }
+
     fn process(self) -> reshiki_process::Limits {
         reshiki_process::Limits {
             address_bytes: self.address_bytes,
@@ -462,9 +471,12 @@ impl Session {
             }
             if !progress {
                 self.child_mut()?
-                    .wait_for_output(POLL.min(deadline.saturating_sub(started.elapsed())))
+                    .wait_for_io(
+                        POLL.min(deadline.saturating_sub(started.elapsed())),
+                        written < request.len(),
+                    )
                     .map_err(|error| {
-                        self.protocol_error(format!("Could not wait for worker output: {error}"))
+                        self.protocol_error(format!("Could not wait for worker I/O: {error}"))
                     })?;
             }
         }
@@ -995,8 +1007,13 @@ fn validate_computed_header(
         return Err("Worker returned inconsistent solvent composite outputs".into());
     }
     if let Some(report) = &computed.scf {
+        let valid_start = match report.start.as_str() {
+            "previous" | "eeq" | "sad" | "eeq-bc" => true,
+            "predicted" => request.can_predict(opened.method, opened.uhf),
+            _ => false,
+        };
         if report.iterations == 0
-            || !["previous", "eeq", "sad", "eeq-bc"].contains(&report.start.as_str())
+            || !valid_start
             || !report.electronic_temperature_k.is_finite()
             || report.electronic_temperature_k < 0.0
         {

@@ -80,6 +80,9 @@ impl MapOrigin {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Atom {
+    /// Exact SMARTS atom predicate, drawn instead of the placeholder element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smarts: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "crate::atom_labels::AtomDisplay::is_default"
@@ -156,6 +159,7 @@ impl Atom {
     /// A drawing atom with default styling and an ID allocated by the caller.
     pub fn new(id: u64, element: &str, position: Point) -> Self {
         Self {
+            smarts: None,
             display: Default::default(),
             cip_label: None,
             steroid_label: None,
@@ -190,6 +194,9 @@ impl Atom {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bond {
+    /// SMARTS bond predicate. An empty token means single or aromatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smarts: Option<String>,
     /// Part of an imported crystal distance graph whose chemical bond
     /// assignments remain unvalidated. Kept after cell removal and edge edits;
     /// compound edits within a live cell conservatively retain that context.
@@ -561,6 +568,8 @@ pub const CRYSTAL_POLYHEDRA: u32 = 63;
 pub const CUSTOM_SWATCHES: u32 = 64;
 /// Ordered ligands for square-planar, trigonal-bipyramidal and octahedral configurations.
 pub const COORDINATION_STEREO: u32 = 65;
+/// Atom and bond query constraints must survive opening and resaving.
+pub const SMARTS_QUERIES: u32 = 66;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -647,7 +656,8 @@ pub const COORDINATION_STEREO: u32 = 65;
 /// | 63 | Coordination polyhedra in crystal models. |
 /// | 64 | Custom Strong and Tint swatches in an embedded color theme. |
 /// | 65 | Explicit coordination stereochemistry. |
-pub const VERSION: u32 = COORDINATION_STEREO;
+/// | 66 | SMARTS atom and bond predicates. |
+pub const VERSION: u32 = SMARTS_QUERIES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -1125,6 +1135,11 @@ impl Document {
             .iter()
             .any(|a| a.map_num != 0 && a.map_origin == MapOrigin::Unspecified)
     }
+    pub fn has_smarts(&self) -> bool {
+        self.atoms.iter().any(|a| a.smarts.is_some())
+            || self.bonds.iter().any(|b| b.smarts.is_some())
+    }
+
     /// Use the newest feature floor needed by the drawing's saved fields.
     pub fn file_version(&self) -> u32 {
         use crate::graphics::{GraphicKind, LinePattern};
@@ -1139,7 +1154,9 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self.atoms.iter().any(|a| {
+        let drawing_floor = if self.has_smarts() {
+            SMARTS_QUERIES
+        } else if self.atoms.iter().any(|a| {
             a.stereo
                 .as_ref()
                 .and_then(AtomStereo::coordination)
@@ -1462,9 +1479,13 @@ impl Document {
             .or_else(|| crate::abbreviations::label_hit(self, point, radius))
     }
     pub fn add_bond(&mut self, a: u64, b: u64, order: u8, display: &str) {
-        if a == b || self.atom(a).is_none() || self.atom(b).is_none() {
+        let (Some(start), Some(end)) = (self.atom(a), self.atom(b)) else {
+            return;
+        };
+        if a == b {
             return;
         }
+        let query = start.smarts.is_some() || end.smarts.is_some();
         self.invalidate_chemistry(&[a, b]);
         let previous = self
             .bonds
@@ -1472,6 +1493,15 @@ impl Document {
             .find(|x| (x.a == a && x.b == b) || (x.a == b && x.b == a));
         let retained = previous.as_deref();
         let mut fresh = Bond::plain(a, b, order, display);
+        if query || retained.is_some_and(|b| b.smarts.is_some()) {
+            // Keep the query marker even for an unsupported order so the
+            // edit is rejected instead of silently dropping a predicate.
+            fresh.smarts = Some(
+                crate::chemistry::smarts::explicit_bond(order)
+                    .unwrap_or_default()
+                    .into(),
+            );
+        }
         if let Some(retained) = retained {
             fresh.distance_derived = retained.distance_derived;
             fresh.highlight = retained.highlight;
@@ -1907,6 +1937,11 @@ impl Document {
                 crate::equipment::placed::MAX_DEFINITIONS
             ));
         }
+        if self.version < SMARTS_QUERIES && self.has_smarts() {
+            return Err(format!(
+                "SMARTS queries need document version {SMARTS_QUERIES} or later"
+            ));
+        }
         if self.version < DISTANCE_BONDS && self.bonds.iter().any(|b| b.distance_derived) {
             return Err(format!(
                 "Distance-derived bonds need document version {DISTANCE_BONDS} or later"
@@ -1985,6 +2020,26 @@ impl Document {
         let empty_neighbors = HashSet::new();
         for a in &self.atoms {
             a.display.validate()?;
+            if let Some(token) = a.smarts.as_deref() {
+                if a.element != "*"
+                    || a.display.variable.is_some()
+                    || a.charge != 0
+                    || a.isotope != 0
+                    || a.explicit_h != 0
+                    || a.radical_electrons != 0
+                    || a.map_num != 0
+                    || a.stereo.is_some()
+                    || a.aromatic
+                {
+                    return Err(format!(
+                        "Edit the SMARTS atom {token} with Enter to change its constraints"
+                    ));
+                }
+                let graph = crate::chemistry::smarts::drawing(token)?;
+                if graph.atoms != [token] {
+                    return Err("Enter a single SMARTS atom, for example [#6;!R]".into());
+                }
+            }
             crate::stereo_groups::validate(a)?;
             if a.element != "*" && !a.display.label_scripts.is_empty() {
                 return Err("Atom label scripts require wildcard atoms".into());
@@ -2042,6 +2097,13 @@ impl Document {
         let mut pairs = HashSet::new();
         for b in &self.bonds {
             b.indicator.validate()?;
+            if let Some(token) = b.smarts.as_deref()
+                && (crate::chemistry::smarts::drawing_bond_order(token) != Some(b.order)
+                    || b.stereo.is_some()
+                    || b.display != "plain")
+            {
+                return Err("SMARTS supports plain single, double and triple bonds".into());
+            }
             if b.cip_label
                 .as_ref()
                 .is_some_and(|s| !["E", "Z", "e", "z", "M", "P", "m", "p"].contains(&s.as_str()))

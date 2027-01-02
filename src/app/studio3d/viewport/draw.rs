@@ -244,6 +244,9 @@ impl Viewport<'_> {
             // the wire arcs with the guides, ahead of element labels.
             if let Some(pose) = self.shaded_pose(state, scene) {
                 let draw_model = |frame: &mut Frame| {
+                    if self.live_md {
+                        return draw_live_md(frame, &projection, pose.image.primitives(), dark);
+                    }
                     pose.image.draw_tiled(
                         frame,
                         projection.screen(pose.lo.x, pose.lo.y),
@@ -1399,6 +1402,127 @@ fn draw_ghost_tag(frame: &mut Frame, pos: Point, label: &str, dark: bool) -> Rec
         ..Text::default()
     });
     bounds
+}
+
+// Live poses are single-use. Draw the projected shapes directly in depth order
+// instead of rasterizing a Retina image and uploading a new tile set each step.
+fn draw_live_md(
+    frame: &mut Frame,
+    projection: &Projection,
+    shapes: &[reshiki::scene::Primitive],
+    dark: bool,
+) {
+    use iced::widget::canvas::gradient::Linear;
+    use reshiki::document::Point as World;
+    use reshiki::scene::Primitive;
+
+    let screen = |p: &World| projection.screen(p.x, p.y);
+    let scale = projection.px_per_unit;
+    for shape in shapes {
+        let (shape, alpha) = match shape {
+            Primitive::Opacity { alpha, primitive } => (primitive.as_ref(), *alpha),
+            _ => (shape, 1.),
+        };
+        let color = |[r, g, b]: [u8; 3]| Color::from_rgba8(r, g, b, alpha);
+        let gradient = |from, to, stops: &[(f32, [u8; 3])]| {
+            stops
+                .iter()
+                .fold(Linear::new(from, to), |g, &(offset, rgb)| {
+                    g.add_stop(offset, color(rgb))
+                })
+        };
+        match shape {
+            Primitive::Sphere {
+                center,
+                radius,
+                stops,
+                outline,
+                ..
+            } => {
+                let p = screen(center);
+                let r = radius * scale;
+                let light = Vector::new(r * 0.6, r * 0.8);
+                let ball = Path::circle(p, r);
+                frame.fill(&ball, gradient(p - light, p + light, stops));
+                if let Some(edge) = outline {
+                    let ink = Color {
+                        a: alpha * edge.alpha,
+                        ..color(edge.color)
+                    };
+                    frame.stroke(
+                        &ball,
+                        Stroke::default()
+                            .with_color(ink)
+                            .with_width(edge.width * scale),
+                    );
+                }
+            }
+            Primitive::ShadedQuad {
+                corners,
+                cap,
+                from,
+                to,
+                stops,
+                ..
+            } => {
+                let path = Path::new(|b| {
+                    b.move_to(screen(&corners[0]));
+                    for p in corners[1..].iter().chain(cap) {
+                        b.line_to(screen(p));
+                    }
+                    b.close();
+                });
+                frame.fill(&path, gradient(screen(from), screen(to), stops));
+            }
+            Primitive::ShadedPolygon {
+                points,
+                from,
+                to,
+                stops,
+                ..
+            } => {
+                let Some((first, rest)) = points.split_first() else {
+                    continue;
+                };
+                let path = Path::new(|b| {
+                    b.move_to(screen(first));
+                    for p in rest {
+                        b.line_to(screen(p));
+                    }
+                    b.close();
+                });
+                frame.fill(&path, gradient(screen(from), screen(to), stops));
+            }
+            Primitive::Wire {
+                from,
+                to,
+                width,
+                color: rgb,
+                dash,
+            } => {
+                let line = Path::line(screen(from), screen(to));
+                let pattern = [dash * scale, dash * scale];
+                frame.stroke(
+                    &line,
+                    dashed_stroke(
+                        color(*rgb),
+                        width * scale,
+                        if *dash > 0. { &pattern } else { &[] },
+                    ),
+                );
+            }
+            Primitive::Text {
+                position,
+                text,
+                size,
+                ..
+            } => {
+                draw_halo_label(frame, screen(position), text, size * scale, dark, true);
+            }
+            // The static renderer supplies the extra contour and halo passes.
+            _ => {}
+        }
+    }
 }
 
 fn draw_halo_label(

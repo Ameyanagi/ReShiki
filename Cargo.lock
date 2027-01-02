@@ -388,7 +388,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 [[package]]
 name = "axtb"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -401,7 +401,7 @@ dependencies = [
 [[package]]
 name = "axtb-base"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "faer",
  "rayon",
@@ -411,7 +411,7 @@ dependencies = [
 [[package]]
 name = "axtb-d4"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "axtb-base",
  "rayon",
@@ -420,7 +420,7 @@ dependencies = [
 [[package]]
 name = "axtb-driver"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "axtb",
  "axtb-gfnff",
@@ -433,7 +433,7 @@ dependencies = [
 [[package]]
 name = "axtb-gfnff"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "axtb-gxtb"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "axtb",
  "axtb-base",
@@ -457,7 +457,7 @@ dependencies = [
 [[package]]
 name = "axtb-solvation"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "axtb-base",
 ]
@@ -1368,6 +1368,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 
 [[package]]
+name = "e3nn-core"
+version = "0.1.0"
+source = "git+https://github.com/mizukami-group/e3nn-core-rs?rev=4ce6ae45a1940477d6322de6da7958e8b207897e#4ce6ae45a1940477d6322de6da7958e8b207897e"
+dependencies = [
+ "rayon",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1524,14 +1533,14 @@ dependencies = [
  "equator 0.4.2",
  "faer-macros",
  "faer-traits",
- "gemm",
+ "gemm 0.18.2",
  "generativity",
  "libm",
  "nano-gemm",
  "num-complex",
  "num-traits",
  "private-gemm-x86",
- "pulp",
+ "pulp 0.21.5",
  "rayon",
  "reborrow",
 ]
@@ -1550,7 +1559,7 @@ dependencies = [
 [[package]]
 name = "faer-traits"
 version = "0.22.1"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -1559,7 +1568,7 @@ dependencies = [
  "libm",
  "num-complex",
  "num-traits",
- "pulp",
+ "pulp 0.21.5",
  "qd",
  "reborrow",
 ]
@@ -1828,12 +1837,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab96b703d31950f1aeddded248bc95543c9efc7ac9c4a21fda8703a83ee35451"
 dependencies = [
  "dyn-stack",
- "gemm-c32",
- "gemm-c64",
- "gemm-common",
- "gemm-f16",
- "gemm-f32",
- "gemm-f64",
+ "gemm-c32 0.18.2",
+ "gemm-c64 0.18.2",
+ "gemm-common 0.18.2",
+ "gemm-f16 0.18.2",
+ "gemm-f32 0.18.2",
+ "gemm-f64 0.18.2",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa0673db364b12263d103b68337a68fbecc541d6f6b61ba72fe438654709eacb"
+dependencies = [
+ "dyn-stack",
+ "gemm-c32 0.19.0",
+ "gemm-c64 0.19.0",
+ "gemm-common 0.19.0",
+ "gemm-f16 0.19.0",
+ "gemm-f32 0.19.0",
+ "gemm-f64 0.19.0",
  "num-complex",
  "num-traits",
  "paste",
@@ -1848,7 +1877,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6db9fd9f40421d00eea9dd0770045a5603b8d684654816637732463f4073847"
 dependencies = [
  "dyn-stack",
- "gemm-common",
+ "gemm-common 0.18.2",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-c32"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "086936dbdcb99e37aad81d320f98f670e53c1e55a98bee70573e83f95beb128c"
+dependencies = [
+ "dyn-stack",
+ "gemm-common 0.19.0",
  "num-complex",
  "num-traits",
  "paste",
@@ -1863,7 +1907,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfcad8a3d35a43758330b635d02edad980c1e143dc2f21e6fd25f9e4eada8edf"
 dependencies = [
  "dyn-stack",
- "gemm-common",
+ "gemm-common 0.18.2",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-c64"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20c8aeeeec425959bda4d9827664029ba1501a90a0d1e6228e48bef741db3a3f"
+dependencies = [
+ "dyn-stack",
+ "gemm-common 0.19.0",
  "num-complex",
  "num-traits",
  "paste",
@@ -1874,7 +1933,7 @@ dependencies = [
 [[package]]
 name = "gemm-common"
 version = "0.18.2"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -1884,7 +1943,28 @@ dependencies = [
  "num-traits",
  "once_cell",
  "paste",
- "pulp",
+ "pulp 0.21.5",
+ "raw-cpuid",
+ "rayon",
+ "seq-macro",
+ "sysctl",
+]
+
+[[package]]
+name = "gemm-common"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88027625910cc9b1085aaaa1c4bc46bb3a36aad323452b33c25b5e4e7c8e2a3e"
+dependencies = [
+ "bytemuck",
+ "dyn-stack",
+ "half",
+ "libm",
+ "num-complex",
+ "num-traits",
+ "once_cell",
+ "paste",
+ "pulp 0.22.3",
  "raw-cpuid",
  "rayon",
  "seq-macro",
@@ -1898,8 +1978,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cff95ae3259432f3c3410eaa919033cd03791d81cebd18018393dc147952e109"
 dependencies = [
  "dyn-stack",
- "gemm-common",
- "gemm-f32",
+ "gemm-common 0.18.2",
+ "gemm-f32 0.18.2",
+ "half",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "rayon",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-f16"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3df7a55202e6cd6739d82ae3399c8e0c7e1402859b30e4cb780e61525d9486e"
+dependencies = [
+ "dyn-stack",
+ "gemm-common 0.19.0",
+ "gemm-f32 0.19.0",
  "half",
  "num-complex",
  "num-traits",
@@ -1916,7 +2014,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc8d3d4385393304f407392f754cd2dc4b315d05063f62cf09f47b58de276864"
 dependencies = [
  "dyn-stack",
- "gemm-common",
+ "gemm-common 0.18.2",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-f32"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02e0b8c9da1fbec6e3e3ab2ce6bc259ef18eb5f6f0d3e4edf54b75f9fd41a81c"
+dependencies = [
+ "dyn-stack",
+ "gemm-common 0.19.0",
  "num-complex",
  "num-traits",
  "paste",
@@ -1931,7 +2044,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35b2a4f76ce4b8b16eadc11ccf2e083252d8237c1b589558a49b0183545015bd"
 dependencies = [
  "dyn-stack",
- "gemm-common",
+ "gemm-common 0.18.2",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-f64"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "056131e8f2a521bfab322f804ccd652520c79700d81209e9d9275bbdecaadc6a"
+dependencies = [
+ "dyn-stack",
+ "gemm-common 0.19.0",
  "num-complex",
  "num-traits",
  "paste",
@@ -3084,6 +3212,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
+name = "llmlip"
+version = "0.0.0"
+source = "git+https://github.com/mizukami-group/llmlip.rs?rev=1929f8ab256257331092467f6bf90ebf1e22ba75#1929f8ab256257331092467f6bf90ebf1e22ba75"
+dependencies = [
+ "bytemuck",
+ "e3nn-core",
+ "gemm 0.19.0",
+ "libc",
+ "libm",
+ "metal 0.33.0",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 1.0.69",
+ "toml",
+ "wide",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3232,6 +3380,21 @@ name = "metal"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00c15a6f673ff72ddcc22394663290f870fb224c1bfce55734a75c414150e605"
+dependencies = [
+ "bitflags 2.13.2",
+ "block",
+ "core-graphics-types 0.2.0",
+ "foreign-types",
+ "log",
+ "objc",
+ "paste",
+]
+
+[[package]]
+name = "metal"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7047791b5bc903b8cd963014b355f71dc9864a9a0b727057676c1dcae5cbc15"
 dependencies = [
  "bitflags 2.13.2",
  "block",
@@ -4286,7 +4449,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 [[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=480994577333646589005a3bea0f9fcb15cee802#480994577333646589005a3bea0f9fcb15cee802"
 dependencies = [
  "crossbeam",
  "defer",
@@ -4304,7 +4467,7 @@ version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
- "toml_edit",
+ "toml_edit 0.25.22+spec-1.1.0",
 ]
 
 [[package]]
@@ -4335,6 +4498,29 @@ dependencies = [
  "reborrow",
  "version_check",
 ]
+
+[[package]]
+name = "pulp"
+version = "0.22.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046aa45b989642ec2e4717c8e72d677b13edd831a4d3b6cf37d9a3e54912496a"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "libm",
+ "num-complex",
+ "paste",
+ "pulp-wasm-simd-flag",
+ "raw-cpuid",
+ "reborrow",
+ "version_check",
+]
+
+[[package]]
+name = "pulp-wasm-simd-flag"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
 
 [[package]]
 name = "pxfm"
@@ -4408,7 +4594,7 @@ dependencies = [
  "bytemuck",
  "libm",
  "num-traits",
- "pulp",
+ "pulp 0.21.5",
 ]
 
 [[package]]
@@ -5147,7 +5333,9 @@ name = "reshiki-xtb-jobs"
 version = "0.19.0"
 dependencies = [
  "glam",
+ "llmlip",
  "miniz_oxide 0.8.9",
+ "rayon",
  "reshiki-io",
  "reshiki-model",
  "reshiki-optimize",
@@ -5155,6 +5343,7 @@ dependencies = [
  "reshiki-xtb-worker",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -5631,6 +5820,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.5",
+]
+
+[[package]]
+name = "serde_spanned"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -6270,6 +6468,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
+dependencies = [
+ "serde",
+ "serde_spanned",
+ "toml_datetime 0.6.11",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.6.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "toml_datetime"
 version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6280,14 +6499,28 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
+version = "0.22.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_spanned",
+ "toml_datetime 0.6.11",
+ "toml_write",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml_edit"
 version = "0.25.22+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap",
- "toml_datetime",
+ "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
- "winnow",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -6296,8 +6529,14 @@ version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
- "winnow",
+ "winnow 1.0.5",
 ]
+
+[[package]]
+name = "toml_write"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "tower"
@@ -7009,7 +7248,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
- "metal",
+ "metal 0.32.0",
  "naga",
  "ndk-sys",
  "objc",
@@ -7043,6 +7282,15 @@ dependencies = [
  "log",
  "thiserror 2.0.20",
  "web-sys",
+]
+
+[[package]]
+name = "wide"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]
@@ -7489,6 +7737,15 @@ dependencies = [
 
 [[package]]
 name = "winnow"
+version = "0.7.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
@@ -7659,7 +7916,7 @@ dependencies = [
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
- "winnow",
+ "winnow 1.0.5",
  "zbus_macros",
  "zbus_names",
  "zvariant",
@@ -7687,7 +7944,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "812a12be4ead7a59e18ea8f047d08add0066b73bc62fc1467066a2472ae088dd"
 dependencies = [
  "serde",
- "winnow",
+ "winnow 1.0.5",
  "zvariant",
 ]
 
@@ -7868,7 +8125,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "url",
- "winnow",
+ "winnow 1.0.5",
  "zcheapstr",
  "zvariant_derive",
  "zvariant_utils",
@@ -7897,5 +8154,5 @@ dependencies = [
  "quote",
  "serde",
  "syn 3.0.5",
- "winnow",
+ "winnow 1.0.5",
 ]

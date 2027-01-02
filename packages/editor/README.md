@@ -60,7 +60,7 @@ await editor.load(molfile, "mol", { name: "aspirin.mol", protectUnsaved: true })
 await editor.undo();
 await editor.redo();
 await editor.focus(); // focuses this editor's mounted canvas
-const mol = await editor.save("mol"); // rsk, mol, smiles, inchi, cdxml, cdx, rxn, rsmi
+const mol = await editor.save("mol"); // rsk, mol, smiles, smarts, inchi, cdxml, cdx, rxn, rsmi
 const svg = await editor.exportImage("svg"); // svg (text), png or pdf (bytes)
 const stop = editor.onChange((detail) => {}); // returns a function that stops it
 editor.destroy();

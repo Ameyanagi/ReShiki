@@ -660,6 +660,7 @@ pub(super) struct Viewport<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     pub orbital: Option<&'a super::orbital::OrbitalSurface>,
     pub preview_frame_id: Option<usize>,
+    pub live_md: bool,
     pub preview_coords: Option<&'a [[f64; 3]]>,
     pub animating: bool,
     pub mode_index: usize,
@@ -1003,7 +1004,7 @@ impl Viewport<'_> {
             crate::canvas::ModelImage::studio(prims, image_lo, image_hi, key, self.image_owner);
         // Continuous motion rarely revisits a pose. Drop only this tab's
         // previous tiles on a cache miss, leaving other tabs intact.
-        if self.animating || orbiting {
+        if self.live_md || self.animating || orbiting {
             crate::canvas::forget_model_images(self.image_owner);
         }
         let pose = ShadedPose {

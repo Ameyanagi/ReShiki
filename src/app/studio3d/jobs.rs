@@ -1,15 +1,25 @@
 //! Run Studio calculations and geometry cleanup, and route results to the originating tab.
+#[cfg(not(target_arch = "wasm32"))]
+use super::ComputeConfig;
 use super::{
     Action, App, CleanOutcome, ComputeResult, ComputeTask, InspectorPage, InternalConstraint,
     Message, Studio, compute,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{BackendFamily, ComputeConfig};
 use iced::Task;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+#[derive(Clone, Debug)]
+pub struct MdProgress {
+    pub(super) step: usize,
+    pub(super) steps: usize,
+    pub(super) seconds: f64,
+    pub(super) temperature_k: f64,
+    pub(super) time_fs: f64,
+    pub(super) coords: Arc<[[f64; 3]]>,
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Cancellation {
@@ -154,6 +164,13 @@ impl App {
         studio.compute_running_task = Some(studio.compute.task);
         studio.compute_is_scan = is_scan;
         studio.compute_is_worker = use_worker;
+        studio.running_engine = if is_scan {
+            "relaxed scan".into()
+        } else if use_native || use_worker {
+            studio.compute.target_engine_label(&studio.structure)
+        } else {
+            "Local Preview".into()
+        };
         studio.mode_animating = false;
         studio.mode_last_tick = None;
         if is_scan {
@@ -179,6 +196,10 @@ impl App {
         let config = self.studio3d_job_settings(config);
 
         #[cfg(not(target_arch = "wasm32"))]
+        let stream_md = use_native && config.task == ComputeTask::MolecularDynamics;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mut progress_tx, progress_rx) = iced::futures::channel::mpsc::channel(1);
+        #[cfg(not(target_arch = "wasm32"))]
         let future = background("Compute", move || {
             if let Some(scan) = scan {
                 compute::run_relaxed_scan_cancellable(
@@ -196,14 +217,10 @@ impl App {
                     &cancel.flag,
                 )
             } else if use_native {
-                match config.family {
-                    BackendFamily::ForceField => {
-                        compute::run_native_forcefield(&structure, &config)
-                    }
-                    BackendFamily::Mlip | BackendFamily::Xtb => {
-                        compute::run_native_xtb_or_mlip(&structure, &config, &cancel.xtb)
-                    }
-                }
+                compute::run_native_xtb_or_mlip(&structure, &config, &cancel.xtb, |progress| {
+                    // Never stall the integrator behind a slow or hidden viewport.
+                    let _ = progress_tx.try_send(progress);
+                })
             } else if use_worker {
                 compute::try_run_stdio_worker_cancellable(&structure, &config, &cancel.flag)
             } else {
@@ -222,7 +239,7 @@ impl App {
             .await
         };
 
-        Task::perform(future, move |res| {
+        let completion = Task::perform(future, move |res| {
             Message::Tab(
                 tab_id,
                 Box::new(Message::Studio3d(Action::ComputeFinished(
@@ -233,7 +250,25 @@ impl App {
                     res,
                 ))),
             )
-        })
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if stream_md {
+            return Task::batch([
+                completion,
+                Task::run(progress_rx, move |progress| {
+                    Message::Tab(
+                        tab_id,
+                        Box::new(Message::Studio3d(Action::MdProgress(
+                            tab_id,
+                            job_id,
+                            source_geom_id,
+                            progress,
+                        ))),
+                    )
+                }),
+            ]);
+        }
+        completion
     }
 
     pub(super) fn run_studio_neb(&mut self, preview: bool, force_local: bool) -> Task<Message> {
@@ -273,6 +308,7 @@ impl App {
         let cancel = studio.compute_job.start();
         let job_id = studio.compute_job.id;
         studio.compute_running_task = Some(ComputeTask::Neb);
+        studio.running_engine = if preview { "IDPP" } else { "CI-NEB" }.into();
         studio.compute_is_scan = false;
         studio.compute_is_worker = false;
         studio.reset_mode_animation();
@@ -387,6 +423,7 @@ impl App {
         studio.compute_is_scan = false;
         studio.compute_is_worker = false;
         studio.mode_animating = false;
+        studio.running_engine = "conformer search".into();
         studio.status = format!("Running conformer search ({num_starts} starts)…");
 
         #[cfg(not(target_arch = "wasm32"))]

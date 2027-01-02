@@ -132,7 +132,8 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
 
     let preset_picker = starter_picker(studio.active_preset);
 
-    let energy_badge: Element<'_, Action> = if !studio.show_working
+    let energy_badge: Element<'_, Action> = if studio.live_md().is_none()
+        && !studio.show_working
         && studio.minimum_pose().is_none()
         && studio.geometry_gesture_start().is_none()
         && (studio.page == InspectorPage::Compute || studio.frame_matches_working())
@@ -506,19 +507,25 @@ pub(super) fn viewport(
     let minimum = tolman_cone
         .as_ref()
         .is_some_and(|cone| cone.pose().is_some());
-    let preview = (studio.page == InspectorPage::Compute && !studio.show_working)
-        .then(|| studio.preview_frame(studio.mode_preview()))
-        .flatten();
+    let live_md = studio.live_md();
+    let preview =
+        (studio.page == InspectorPage::Compute && !studio.show_working && live_md.is_none())
+            .then(|| studio.preview_frame(studio.mode_preview()))
+            .flatten();
     let preview_frame = preview.map(|(_, frame)| frame);
     let mode = studio.mode_displacement();
-    let preview_coords = preview_frame.map(|frame| frame.coords.as_slice());
+    let preview_coords = preview_frame
+        .map(|frame| frame.coords.as_slice())
+        .or_else(|| live_md.map(|md| md.coords.as_ref()));
     let preview_cell = preview_frame.and_then(|f| f.cell);
     let force_vectors = (studio.page == InspectorPage::Compute
         && studio.compute.show_force_vectors)
         .then(|| preview_frame.map(|f| f.forces.as_slice()))
         .flatten();
 
-    let preview_frame_id = preview.map(|(id, _)| id);
+    let preview_frame_id = preview
+        .map(|(id, _)| id)
+        .or_else(|| live_md.map(|md| md.step));
     let analysis = studio.analysis();
     let dragging = studio.geometry_gesture_start().is_some();
     let miller_preview = (studio.page == InspectorPage::Cell
@@ -554,14 +561,18 @@ pub(super) fn viewport(
     let structure = preview_frame
         .and(studio.pre_apply_structure.as_ref())
         .unwrap_or(&studio.structure);
-    let polyhedra =
-        if dragging || minimum || !studio.show_polyhedra || analysis.polyhedra.is_empty() {
-            Default::default()
-        } else if let (Some(id), Some(coords)) = (preview_frame_id, preview_coords) {
-            studio.frame_polyhedra(id, structure, coords, preview_cell)
-        } else {
-            analysis.polyhedra.clone()
-        };
+    let polyhedra = if dragging
+        || minimum
+        || live_md.is_some()
+        || !studio.show_polyhedra
+        || analysis.polyhedra.is_empty()
+    {
+        Default::default()
+    } else if let (Some(id), Some(coords)) = (preview_frame_id, preview_coords) {
+        studio.frame_polyhedra(id, structure, coords, preview_cell)
+    } else {
+        analysis.polyhedra.clone()
+    };
     Viewport {
         plain_canvas: studio.plain_canvas(),
         structure,
@@ -576,12 +587,13 @@ pub(super) fn viewport(
         placement_depth: &studio.placement_depth,
         compute_result_rev: studio.compute_result_rev,
         #[cfg(not(target_arch = "wasm32"))]
-        orbital: if minimum {
+        orbital: if minimum || live_md.is_some() {
             None
         } else {
             studio.visible_orbital()
         },
         preview_frame_id,
+        live_md: live_md.is_some(),
         preview_coords,
         animating: studio.page == InspectorPage::Compute && studio.mode_animating,
         mode_index: studio.active_mode,
@@ -614,7 +626,7 @@ pub(super) fn viewport(
         show_hydrogens: studio.show_hydrogens,
         show_bond_orders: studio.show_bond_orders,
         polyhedra,
-        clashes: if dragging || minimum {
+        clashes: if dragging || minimum || live_md.is_some() {
             Default::default()
         } else {
             analysis.clashes.clone()
@@ -628,7 +640,11 @@ pub(super) fn viewport(
             || studio.context_menu.is_some()
             || studio.page != InspectorPage::Build,
         force_vectors,
-        reference_overlay: if minimum || mode.is_some() || studio.mode_animating {
+        reference_overlay: if minimum
+            || live_md.is_some()
+            || mode.is_some()
+            || studio.mode_animating
+        {
             None
         } else if preview_coords.is_some() {
             studio.conformer_overlay().and_then(Result::ok)
@@ -728,7 +744,22 @@ fn viewport_area(
         layers = layers.push(context_menu_overlay(studio, menu));
     }
 
-    let frame_bar: Element<'_, Action> = if studio.minimum_pose().is_some() {
+    let frame_bar: Element<'_, Action> = if let Some(md) = studio.live_md() {
+        let label = format!(
+            "Live MD · {:.3} ps · {:.1} K",
+            md.time_fs / 1000.,
+            md.temperature_k
+        );
+        container(accessibility::status(
+            "studio3d-md-preview",
+            label.clone(),
+            text(label).size(12).font(semibold()),
+        ))
+        .padding([7, 12])
+        .width(Length::Fill)
+        .style(panel)
+        .into()
+    } else if studio.minimum_pose().is_some() {
         let target = "Save and Send to 2D use the working structure.";
         container(
             row![

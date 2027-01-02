@@ -20,6 +20,7 @@ pub enum CopyFormat {
     Stl,
     Mol,
     Smiles,
+    Smarts,
     Inchi,
     Name,
     Cdxml,
@@ -29,7 +30,7 @@ pub enum CopyFormat {
     ChemDoodleReaction,
 }
 impl CopyFormat {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Png,
         Self::Svg,
         Self::Pdf,
@@ -37,6 +38,7 @@ impl CopyFormat {
         Self::Stl,
         Self::Mol,
         Self::Smiles,
+        Self::Smarts,
         Self::Inchi,
         Self::Name,
         Self::Cdxml,
@@ -56,6 +58,7 @@ impl CopyFormat {
             Self::Stl => "STL",
             Self::Mol => "MOL",
             Self::Smiles => "SMILES",
+            Self::Smarts => "SMARTS",
             Self::Inchi => "InChI",
             Self::Name => "Name",
             Self::Cdxml => "CDXML",
@@ -75,6 +78,7 @@ impl CopyFormat {
             Self::Stl => "stl",
             Self::Mol => "mol",
             Self::Smiles => "smiles",
+            Self::Smarts => "smarts",
             Self::Inchi => "inchi",
             Self::Name => "name",
             Self::Cdxml => "cdxml",
@@ -93,7 +97,10 @@ impl CopyFormat {
     }
 
     pub fn is_molecular(self) -> bool {
-        matches!(self, Self::Mol | Self::Smiles | Self::Inchi | Self::Name)
+        matches!(
+            self,
+            Self::Mol | Self::Smiles | Self::Smarts | Self::Inchi | Self::Name
+        )
     }
 
     pub fn is_chemical(self) -> bool {
@@ -135,12 +142,18 @@ impl CopyFormat {
                 "PNG, PDF and CDX need native clipboard support; use Export."
             });
         }
+        if self != Self::Smarts
+            && (self.is_chemical() || matches!(self, Self::Cdxml | Self::Cdx))
+            && doc.has_smarts()
+        {
+            return Some("Use Copy as SMARTS to preserve query constraints.");
+        }
         if self == Self::Name {
             return name_reason(doc);
         }
         if self.is_molecular() {
             if doc.atoms.is_empty() {
-                return Some("MOL, SMILES and InChI need molecular atoms.");
+                return Some("Select atoms to copy a chemical structure.");
             }
             if !doc.reactions.is_empty() {
                 return Some("For molecular formats, select a molecule from the reaction.");
@@ -507,6 +520,7 @@ fn from_output(
         CopyFormat::Cdxml => &["chemical/x-cdxml"],
         CopyFormat::Cdx => &CDX_TYPES,
         CopyFormat::Inchi
+        | CopyFormat::Smarts
         | CopyFormat::Glb
         | CopyFormat::Stl
         | CopyFormat::Name

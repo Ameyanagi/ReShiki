@@ -293,11 +293,13 @@ calculating a step. At `718c88338`, up to dimension 256 it computed one Cholesky
 the entries below it before moving to the next column. This removes a diagonal
 check from the inner loop and preserves the order of each floating-point dot
 product. Wider matrices at that checkpoint used the original row traversal. Both implementations
-are pure Rust. The ReShiki xTB worker uses the Rust `faer` backend for the
-electronic calculation.
+are pure Rust. The worker used the Rust `faer` backend for the electronic
+calculation in these measurements.
 
-The packaged macOS executable has no direct LAPACK, BLAS or Accelerate
-linkage. The worker removes the `AXTB_LAPACK` and `AXTB_LAPACK_BLAS`
+At that checkpoint the packaged macOS executable had no direct LAPACK,
+BLAS or Accelerate linkage. Current [macOS workers](../xtb-worker.md#cpu-calculations-on-macos)
+use Accelerate for Orb inference and eligible xTB eigenproblems.
+The worker removes the `AXTB_LAPACK` and `AXTB_LAPACK_BLAS`
 environment overrides. Supplying a nonexistent LAPACK library path and enabling
 the BLAS override gave the same g-xTB water energy and gradient as a clean
 environment.

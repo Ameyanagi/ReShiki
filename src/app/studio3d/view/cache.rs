@@ -25,6 +25,7 @@ struct InputPreviewKey {
     geometry: u64,
     input: InputConfig,
     compute: (ComputeTask, usize, f64, f64),
+    custom_md_protocol: bool,
     // Endpoint revision, result revision, TS frame, and requested image count.
     path: Option<(u64, u64, Option<usize>, String)>,
 }
@@ -334,7 +335,10 @@ impl Studio {
     // The HUD's point group and space group describe the working structure.
     // Never infer a match from a frame number, task or trajectory length.
     pub(super) fn show_working_symmetry(&self) -> bool {
-        if self.geometry_gesture_start().is_some() || self.minimum_pose().is_some() {
+        if self.live_md().is_some()
+            || self.geometry_gesture_start().is_some()
+            || self.minimum_pose().is_some()
+        {
             return false;
         }
         if self.show_working {
@@ -689,6 +693,7 @@ impl Studio {
                 self.compute.fmax(),
                 self.compute.temp_k(),
             ),
+            custom_md_protocol: self.compute.custom_md_protocol(),
             path: self.input_endpoints().map(|_| {
                 (
                     self.neb_revision,
@@ -747,6 +752,13 @@ mod tests {
         studio.compute.steps_input = "91".into();
         let new = studio.input_preview().unwrap();
         assert_ne!(old[1].file.text, new[1].file.text);
+        studio.compute.task = ComputeTask::MolecularDynamics;
+        assert!(studio.input_preview().is_ok());
+        studio.compute.md_timestep_input = "0.5".into();
+        assert!(studio.input_preview().is_err());
+        studio.compute.md_timestep_input = "1".into();
+        assert!(studio.input_preview().is_ok());
+        studio.compute.task = ComputeTask::GeometryOpt;
         studio.capture_neb_endpoint(NebEndpoint::Reactant, studio.structure.clone());
         let mut product = studio.structure.clone();
         product.atoms[0].xyz[0] += 0.3;

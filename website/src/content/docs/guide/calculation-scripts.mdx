@@ -5,6 +5,11 @@ description: Run xTB calculations from the command line, AI agents and Python, a
 
 ## Command line
 
+For copyable inputs and result checks, follow the [command-line tutorial](/developer/cli-calculations/).
+It includes [xTB and OrbMol optimizations](/developer/cli-calculations/#optimize-water-with-xtb),
+[molecular dynamics](/developer/cli-calculations/#run-molecular-dynamics) and
+[transition-state searches](/developer/cli-calculations/#find-a-transition-state).
+
 Desktop builds with xTB calculate one molecule from the first frame of an XYZ file (ångströms) and print the result as one JSON line:
 
 ```sh
@@ -15,6 +20,18 @@ reshiki --cli calculate --method gxtb --task frequencies water.xyz
 ```
 
 `--task` is `energy` (default), `optimize`, `frequencies` or `opt+freq`; `--method` is `gfn2` (default), `gxtb` or `gfnff`. Set the charge with `--charge`, unpaired electrons with `--uhf`, an ALPB solvent with `--solvent`, held atoms with `--fix`. The JSON line contains a `value` object with the energy in hartree and the available electronic properties, such as the gap, dipole and charges. Optimizations add the final XYZ, and frequency tasks add the frequencies, IR intensities, the number of imaginary modes, and the zero-point correction, H and G at 298.15 K.
+
+## CPU calculations on Mac
+
+On macOS 15 or later, ReShiki automatically uses Apple Accelerate for the xTB self-consistent field (SCF) eigensolver when the system has at least 200 basis functions. The number of basis functions depends on the elements in your structure. Smaller calculations and macOS 14 use faer. GFN-FF skips the SCF step.
+
+For Orb models, select the CPU to use Apple Accelerate on macOS. With the OrbMol weights installed, run
+
+```sh
+reshiki --cli simulate water.xyz --model orbmol-v2 --device cpu --task gradient
+```
+
+Check the `backend` field for `CPU (Apple Accelerate)`. Leave out `--device cpu` to let ReShiki select a GPU when available.
 
 ## Conformers and reaction paths
 
@@ -59,7 +76,7 @@ For published results, [cite the xTB method you used](/guide/calculation-citing/
 
 ## Licence and source
 
-The xTB engine is [axtb](https://github.com/atomsforhumanity/axtb), used through ReShiki's fork at [github.com/Ameyanagi/axtb](https://github.com/Ameyanagi/axtb) (branch `reshiki`, one pinned revision). axtb is licensed under the GNU Lesser General Public License, version 3 or later (LGPL-3.0-or-later). ReShiki's own code stays MIT OR Apache-2.0.
+The xTB engine is [axtb](https://github.com/atomsforhumanity/axtb), used through ReShiki's fork at [github.com/Ameyanagi/axtb](https://github.com/Ameyanagi/axtb) (branch `reshiki-accelerate`, one pinned revision). axtb is licensed under the GNU Lesser General Public License, version 3 or later (LGPL-3.0-or-later). ReShiki's own code stays MIT OR Apache-2.0.
 
 | Download                            | Contains axtb                            |
 | ----------------------------------- | ---------------------------------------- |

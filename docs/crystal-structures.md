@@ -546,7 +546,8 @@ weights. **Export multi-XYZ** preserves isotope labels and identifies the
 RMSD reference, temperature, engine and convergence status for each conformer.
 
 To keep the whole trajectory, use **Input → Export trajectory (.xyz)**.
-The export includes available cell vectors, isotope labels, energies and forces.
+The export includes available cell vectors, isotope labels, energies, forces,
+time in femtoseconds and temperature in kelvin.
 
 Single structures and trajectories both retain isotope labels such as
 `D`, `T` and `13C`. The formula, Atoms table and Studio atom labels show
@@ -1130,7 +1131,10 @@ separate choices for molecules and periodic cells in each tab.
   molecules, and is opt-in under **Compute → xTB** (GFN2-xTB remains the
   default). Studio uses the electron count of the current structure to check
   multiplicity requirements.
-- **UMA-S-1p1**, **MACE-MP-0b3** and **SevenNet-MF** need a separate
+- **MACE-MP-0b3 (native Metal)** runs on Apple Silicon.
+  [Install the converted weights](mace-metal.md) for single points and
+  fixed-cell molecular dynamics.
+- **UMA-S-1p1**, the external **MACE-MP-0b3** option and **SevenNet-MF** need a separate
   worker that supports the `reshiki.mlip.v1` protocol and the selected
   model. If the worker is missing, choose **Set up**. This puts the
   cursor in the command field. Enter the command
@@ -1141,6 +1145,83 @@ separate choices for molecules and periodic cells in each tab.
 - **Local Preview** uses approximate springs and short-range interactions.
   Choose it explicitly for a quick geometry preview. Studio starts with
   this option when no compatible native model is installed.
+
+### Run molecular dynamics in 3D Studio
+
+For bulk silicon, choose **Silicon diamond** from **Starter structure**.
+The conventional cell contains eight atoms. The translucent copies in the
+viewport repeat those atoms' motion. To let more atoms move independently,
+open **Cell → Supercell Builder**, set **na**, **nb** and **nc** to 3, then
+choose **Bake supercell**. Check for **216 atoms** in the MD settings.
+For a second run, start again from the eight-atom cell and use 4 × 4 × 4
+to get 512 atoms. Compare the property you want to measure after equilibration.
+The [bulk silicon CLI example](cli-calculations.md#choose-a-cell-size-for-bulk-silicon)
+creates both sizes from the same lattice parameter.
+
+1. Open a molecule or a periodic structure in the desktop app. Check the
+   geometry and any frozen atoms before starting. Relax a strained input with
+   **Compute → Opt** first and choose **Apply this frame** to use that geometry.
+2. In **Compute**, choose **ML Potential** and an installed model. Use OrbMol-v2
+   for molecules or Orb-v3 OMat for a neutral, closed-shell periodic cell.
+   For a molecule, a build with xTB also offers **xTB**. Choose **MD**.
+3. Enter **Steps** and **T (K)**. Native MD starts at 1,000 steps and 300 K.
+   At 1 fs per step this spans 1 ps. Changing the optimizer's 40-step limit
+   leaves the MD duration alone. Check the atom count, duration and snapshot
+   count, then choose **Run**. Local Preview cannot run NVT dynamics.
+4. Watch the live structure, current step, rate and estimated time remaining.
+   The moving preview uses simpler shading. Full shading returns when it stops.
+   The temperature fluctuates around the thermostat target and can vary
+   substantially in a small molecule. **Cancel** discards the unfinished run
+   and keeps the working structure and any previous result.
+5. After completion, move the frame slider to inspect the trajectory. Use
+   **Apply this frame** to keep a selected geometry. Use **Input → Export
+   trajectory (.xyz)** to save all retained frames, including `time_fs` and
+   `temperature_k`. Reopen the file with **Import** to inspect it later.
+
+For a polymer example, open **Starter structure** and choose **PE · Polyethylene**,
+**PP · Isotactic** or **PET · Polyester**. In **Compute**, select one of
+the following engines.
+
+- **Force Field** on a periodic structure uses [Polymer FF](polymer-force-field.md), an experimental CPU model with fixed connectivity and explicit hydrogen atoms.
+- **ML Potential → MACE-MP-0b3 (native Metal)** uses the [converted weights](mace-metal.md) on Apple Silicon. The external worker entry remains available.
+- **ML Potential → Orb-v3 OMat** uses the weights installed in Settings.
+
+Choose **MD**, then **Heat & cool**. This fills in **Step (fs)** with
+0.5 and sets a 2,400-step schedule. Check the 1.2 ps duration before running.
+The example holds at 300 K, heats to 500 K, holds, cools and holds at 300 K.
+Edit the comma-separated **Schedule** to change the cycle. Each pair gives
+the step and kelvin target, starting at step 0. Equal targets give a hold.
+**Clear schedule** returns to the previous fixed temperature and step count.
+Check **Step (fs)** separately when changing structures.
+
+The chart shows measured temperature and the target as a thin line.
+Compare **RMS shift (PBC)** at the hot and cold stages. A scheduled XYZ
+export includes the step and target temperature. For per-frame measurements
+of orientation and packing, see the [polymer tutorial](cli-calculations.md#heat-and-cool-pe-pp-and-pet).
+These small periodic examples illustrate a temperature cycle. They cannot
+establish a melting point or a crystalline fraction.
+
+The native engines use a Langevin thermostat at fixed volume with a default
+1 fs time step, friction of 0.01 fs⁻¹ and random seed 42. The upper limit is
+1,000,000 steps per run. Studio integrates every step and adjusts the save
+interval to fit 1,000 frames and 1,000,000 atom rows. It keeps the starting
+and final frames. For example, 1,000 steps on a small molecule give 501
+frames at 2 fs intervals. A final interval can be shorter. The live preview
+updates independently of the save interval. Reported integration speed
+excludes model loading and the initial force calculation.
+
+**How many steps should I run?** At 1 fs per step, 40 steps cover only
+0.04 ps. Use a 1 ps trial to check the input and estimate runtime. For a
+longer silicon trial, enter 10,000 steps for 10 ps. Inspect temperature and
+potential energy per atom over successive time windows. Allow for the initial
+transient before averaging. Extend the run if the averages still drift or if
+the property of interest changes too slowly to sample. Repeat with a larger
+cell and different initial velocities. Neither duration guarantees convergence.
+
+For a different time step, seed or output interval, follow the
+[command-line MD tutorial](cli-calculations.md#run-molecular-dynamics).
+A saved XYZ trajectory contains snapshots and cannot resume the exact
+velocity and random-number state of the integrator.
 
 ### Exporting a calculation
 

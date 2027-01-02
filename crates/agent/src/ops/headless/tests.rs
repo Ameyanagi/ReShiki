@@ -235,8 +235,8 @@ async fn info_reports_versions_budgets_and_formats() {
     assert_eq!(
         info.value["value"]["formats"],
         json!({
-            "import": ["auto", "smiles", "mol", "rxn", "rsmi", "inchi", "cdxml", "cdx", "reshiki", "rsk", "name"],
-            "export": ["svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "rsmi", "inchi"],
+            "import": ["auto", "smiles", "smarts", "mol", "rxn", "rsmi", "inchi", "cdxml", "cdx", "reshiki", "rsk", "name"],
+            "export": ["svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "smarts", "rsmi", "inchi"],
         })
     );
     assert!(info.images.is_empty() && info.files.is_empty());

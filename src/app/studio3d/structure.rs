@@ -1249,10 +1249,13 @@ pub enum Preset {
     TiO2Rutile,
     CsPbI3Perovskite,
     Pt111Slab,
+    Polyethylene,
+    IsotacticPp,
+    Pet,
 }
 
 impl Preset {
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Benzene,
         Self::Caffeine,
         Self::Ferrocene,
@@ -1262,6 +1265,9 @@ impl Preset {
         Self::TiO2Rutile,
         Self::CsPbI3Perovskite,
         Self::Pt111Slab,
+        Self::Polyethylene,
+        Self::IsotacticPp,
+        Self::Pet,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -1275,6 +1281,9 @@ impl Preset {
             Self::TiO2Rutile => "TiO₂ rutile (P4₂/mnm)",
             Self::CsPbI3Perovskite => "CsPbI₃ perovskite (Pm3̄m)",
             Self::Pt111Slab => "Pt(111) + CO slab",
+            Self::Polyethylene => "PE · Polyethylene",
+            Self::IsotacticPp => "PP · Isotactic",
+            Self::Pet => "PET · Polyester",
         }
     }
 
@@ -1286,7 +1295,19 @@ impl Preset {
                 | Self::TiO2Rutile
                 | Self::CsPbI3Perovskite
                 | Self::Pt111Slab
+                | Self::Polyethylene
+                | Self::IsotacticPp
+                | Self::Pet
         )
+    }
+
+    pub(super) fn preview_repeat(self) -> [u8; 3] {
+        // The polymer examples already contain several repeats.
+        match self {
+            Self::Polyethylene | Self::IsotacticPp | Self::Pet => [1; 3],
+            _ if self.is_periodic() => [2, 2, 1],
+            _ => [1; 3],
+        }
     }
 }
 
@@ -2287,8 +2308,10 @@ impl Structure {
                     fmax_comp_ev_a: None,
                     pressure: None,
                     stress_max_gpa: None,
-                    temperature_k: None,
-                    time_fs: None,
+                    temperature_k: frame.temperature_k,
+                    target_temperature_k: frame.target_temperature_k,
+                    md_step: frame.step,
+                    time_fs: frame.time_fs,
                     scan_value: None,
                     scan_unit: None,
                     point_converged: None,

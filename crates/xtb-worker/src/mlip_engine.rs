@@ -13,26 +13,20 @@ use reshiki_qcdata::{
     ANGSTROM_PER_BOHR, AtomicCharges, Beta, ChargeScheme, HARTREE_TO_EV, MlipSettings,
 };
 
+#[cfg(not(feature = "engine"))]
+use crate::protocol::Hello;
 #[cfg(feature = "engine")]
 use crate::protocol::OrbitalOutput;
 use crate::protocol::{
     self, ArrayHeader, ArrayName, Compute, Computed, ErrorKind, Method, MlipDevice, Open, Opened,
     ResponseError, SessionSettings, Units, VibrationsReport,
 };
-#[cfg(not(feature = "engine"))]
-use crate::protocol::{Engine, Hello};
 
 #[cfg(not(feature = "engine"))]
 pub(crate) fn hello_only_mlip() -> Hello {
     Hello {
         protocol: protocol::VERSION,
-        engine: Some(Engine {
-            name: "reshiki-mlip".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            license: "MIT OR Apache-2.0".into(),
-            source: "https://github.com/Ameyanagi/ReShiki".into(),
-            rev: "reshiki-mlip".into(),
-        }),
+        engine: Some(protocol::mlip_engine_info()),
         methods: vec![Method::Mlip],
         max_atoms: protocol::MAX_ATOMS,
         max_hessian_atoms: protocol::MAX_HESSIAN_ATOMS,
@@ -308,7 +302,7 @@ impl MlipSession {
         self.open
             .admit(Some(current), self.basis_functions, protocol::MAX_ATOMS)?;
 
-        let pos_ang = match compute.positions.clone() {
+        let pos_ang = match compute.positions {
             Some(p) => to_angstrom(p, compute.units)?,
             None => self.positions_ang.clone(),
         };
@@ -730,6 +724,9 @@ impl MlipSession {
                 })
                 .collect::<Vec<_>>()
                 .join(" + ");
+            if self.model.radial_mode() == "hermite" {
+                backend.push_str(" · Hermite radial");
+            }
             if self.uhf != 0 && !self.model.weights.config.has_charge_spin_cond {
                 backend.push_str(" · spin-independent");
             }
@@ -775,6 +772,18 @@ impl MlipSession {
 mod tests {
     use super::*;
     use crate::protocol::{Conventions, MlipOpen};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_worker_uses_accelerate_for_cpu_and_gpu_fallbacks() {
+        use reshiki_mlip::Backend;
+
+        assert_eq!(map_device(MlipDevice::Cpu), ComputeDevice::Cpu);
+        assert_eq!(Backend::default_cpu(), Backend::Accelerate);
+        for gpu in [Backend::MetalFp32, Backend::MetalFp16, Backend::WgpuFp32] {
+            assert_eq!(gpu.cpu_fallback(), Backend::Accelerate);
+        }
+    }
 
     #[test]
     fn omat_preserves_au13_parity_for_isolated_and_periodic_energies() {
@@ -823,6 +832,8 @@ mod tests {
         let (mut session, opened) = MlipSession::open(open.clone(), 1 << 34, None).unwrap();
         assert_eq!(opened.uhf, 1);
         let isolated = session.compute(Compute::default()).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(session.used_backends, [reshiki_mlip::Backend::Accelerate]);
         assert_eq!((isolated.settings.charge, isolated.settings.uhf), (0, 1));
         assert!(isolated.energy.is_finite());
         assert!(isolated.backend_label().contains("spin-independent"));

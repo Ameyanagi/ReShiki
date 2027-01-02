@@ -54,7 +54,7 @@ The command palette's **Copy SMILES**, **Copy CDXML** and **Copy MOL** rows copy
 
 ## Copy as
 
-Right-click and choose **Copy as…** to choose one format: **PNG**, **SVG**, **PDF**, **3D model (GLB)**, **STL**, **MOL**, **SMILES**, **InChI**, **Name**, **CDXML**, **CDX**, **RXN · V3000**, **Reaction SMILES**, or **ChemDoodle JSON · reaction**. The submenu says **selected objects** when there is a selection and **whole drawing** otherwise. For pictures and chemical formats it uses the same selection rules as ordinary Copy, retaining required abbreviation and attachment members. Use **Select molecule** to pick the rest of a partially selected molecule.
+Right-click and choose **Copy as…** to choose one format: **PNG**, **SVG**, **PDF**, **3D model (GLB)**, **STL**, **MOL**, **SMILES**, **SMARTS**, **InChI**, **Name**, **CDXML**, **CDX**, **RXN · V3000**, **Reaction SMILES**, or **ChemDoodle JSON · reaction**. The submenu says **selected objects** when there is a selection and **whole drawing** otherwise. For pictures and chemical formats it uses the same selection rules as ordinary Copy, retaining required abbreviation and attachment members. Use **Select molecule** to pick the rest of a partially selected molecule.
 
 On desktop, select one stored 3D model or its molecule and choose **Copy as… → 3D model (GLB)** or **STL**. Paste the copied file into a folder in the system file manager. GLB uses the current model style, orientation and hydrogen visibility. STL uses the longest dimension set under **Export**, which defaults to 100 mm. In the browser, save a file from **Export**. [3D model export](figure-export.md#export-a-3d-model)
 
@@ -78,6 +78,24 @@ Conversion finishes before the clipboard changes. If conversion fails, or the dr
 Text formats also provide ordinary clipboard text. On platforms without native clipboard support, **SVG text** copies the SVG markup; PNG, PDF and CDX remain unavailable and can be exported as files instead. **Copy as** remains an explicit choice of format. The chemical-text, MOL and CDXML shortcuts use the same conversion and warning handling, and require a selection.
 
 Tracked in [#110](https://github.com/Ameyanagi/ReShiki/issues/110). Clipboard recipients choose which offered representation they accept; a successful copy does not establish that another application imported it correctly.
+
+## Edit a SMARTS query
+
+In **Import → SMARTS**, paste `[#6;R](=[#8])` and choose **Insert**.
+The carbon label includes the ring test `R`. Select that atom, press **Enter**
+and change its label to `[#6;!R]` to require a carbon outside a ring.
+Select the bond to see its SMARTS constraint in the inspector. An omitted
+bond allows either a single or an aromatic bond. Choose **Single** to
+require a single bond.
+
+![The edited SMARTS query with !R on the carbonyl carbon](images/smarts/non-ring-carbonyl.png)
+
+Choose **Copy as SMARTS** in the command palette or **Copy as… → SMARTS**
+in the context menu. A selection copies just that part of the query. Clear
+the selection to copy the whole drawing. Save as `.rsk` to keep the editable
+query. To write a `.smarts` file, choose **Export → Structure → SMARTS**.
+Reopen the file with **Open**. See the
+[supported expressions and CLI examples](agent-cli.md#smarts-queries).
 
 ## Office and macOS
 

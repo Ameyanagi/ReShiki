@@ -157,6 +157,16 @@ fn wgpu_matches_cpu_and_metal_fp32() {
         eprintln!("{backend:?} {mode:?} vs CPU: |dE|={de:.2e} eV, |dF|_max={df:.2e} eV/A");
         assert!(de < 2e-5, "{backend:?} {mode:?} energy mismatch: {de}");
         assert!(df < 5e-5, "{backend:?} {mode:?} force mismatch: {df}");
+
+        // Reuse the aspirin workspace for a graph without neighbors. Both
+        // aggregation slots must be zero even after a nonempty evaluation.
+        let isolated = [[0.0, 0.0, 0.0], [8.0, 0.0, 0.0]];
+        let expected = cpu.evaluate(&[1, 1], &isolated, 0.0, 1.0).unwrap();
+        let actual = metal
+            .evaluate_energy_only(&[1, 1], &isolated, 0.0, 1.0)
+            .unwrap();
+        assert_eq!(actual.n_edges, 0);
+        assert!((actual.energy_ev - expected.energy_ev).abs() < 2e-5);
     }
 
     // Verify ComputeDevice::Auto works cleanly
@@ -281,6 +291,34 @@ fn wgpu_matches_cpu_and_metal_fp32() {
     assert!(ts_res.connects, "IRC should connect HCN and HNC");
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+#[test]
+fn metal_reuses_only_geometry_independent_node_features() {
+    let Some(path) = test_weights_path() else {
+        return;
+    };
+    let weights = OrbWeights::load(&path).unwrap();
+    let cached = OrbModel::new(weights.clone(), Backend::MetalFp32, 4);
+    let reference =
+        OrbModel::with_memory_mode(weights, Backend::MetalFp32, 4, MemoryMode::Checkpoint);
+    // Checkpoint mode always recomputes the encoder and first projections.
+    // Exercise cache hits, a changed neighbor list, and same-size key changes.
+    for (z, x, charge, spin) in [
+        ([8, 1, 1], 0.757, 0., 1.),
+        ([8, 1, 1], 0.8, 0., 1.),
+        ([8, 1, 1], 6.5, 0., 1.),
+        ([8, 1, 1], 0.8, 1., 2.),
+        ([7, 1, 1], 0.8, 1., 2.),
+        ([1, 7, 1], 0.8, 1., 2.),
+    ] {
+        let pos = [[0., 0., 0.], [x, 0.586, 0.], [-0.757, 0.586, 0.]];
+        let expected = reference.evaluate(&z, &pos, charge, spin).unwrap();
+        let actual = cached.evaluate(&z, &pos, charge, spin).unwrap();
+        assert_eq!(actual.energy_ev, expected.energy_ev);
+        assert_eq!(actual.forces_ev_per_ang, expected.forces_ev_per_ang);
+    }
+}
+
 /// The compact FP16 checkpoint makes every Metal backend use the half-weight GEMM kernels.
 /// Nudging each GEMM weight off the FP16 grid forces `MetalFp32` onto the float-weight kernels.
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
@@ -403,7 +441,7 @@ fn benchmark_cross_platform_backends() {
         #[cfg(feature = "wgpu")]
         ("wgpu FP32", Backend::WgpuFp32),
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        ("Accelerate AMX", Backend::Accelerate),
+        ("Apple Accelerate", Backend::Accelerate),
         ("faer CPU (4T)", Backend::Faer),
     ];
 

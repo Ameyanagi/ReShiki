@@ -1,4 +1,4 @@
-//! Native worker-backed periodic drivers on one persistent worker session:
+//! Native periodic drivers for direct and worker-backed potentials:
 //! variable-cell "Cell + ions" relaxation from the analytical MLIP stress, and
 //! NVT Langevin (BAOAB) molecular dynamics for molecules and crystals.
 
@@ -7,9 +7,18 @@ use crate::run::{Job, canceled, job_open, open_valence, worker_failure};
 use reshiki_qcdata::{ANGSTROM_PER_BOHR, HARTREE_TO_EV};
 use reshiki_xtb_worker::{
     client::{Cancel, Error, Limits, Session},
-    protocol::{Compute, Engine, Units},
+    protocol::{Compute, Engine, Method, Units},
 };
+use std::num::NonZeroUsize;
 use std::path::Path;
+
+mod fixed;
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
+mod mace;
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
+pub use mace::prepare_mace_metal;
+mod polymer;
+pub use fixed::FixedModel;
 
 type Mat3 = [[f64; 3]; 3];
 
@@ -58,14 +67,70 @@ pub struct CellOptFrame {
 #[derive(Debug)]
 pub struct CellOptReport {
     pub engine: Engine,
+    pub uhf: u32,
     pub backend_label: String,
     pub converged: bool,
     pub frames: Vec<CellOptFrame>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Bath targets at integer integration steps. A single point is a constant bath.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct MdTemperature(Vec<(usize, f64)>);
+
+impl MdTemperature {
+    pub fn constant(kelvin: f64) -> Self {
+        Self(vec![(0, kelvin)])
+    }
+
+    pub fn scheduled_steps(&self) -> Option<usize> {
+        self.0.last().map(|p| p.0).filter(|&step| step != 0)
+    }
+
+    pub fn target_k(&self, step: usize) -> f64 {
+        let right = self.0.partition_point(|&(s, _)| s <= step);
+        let (start, from) = self.0[right - 1];
+        let Some(&(end, to)) = self.0.get(right) else {
+            return from;
+        };
+        from + (to - from) * ((step - start) as f64 / (end - start) as f64)
+    }
+}
+
+impl std::str::FromStr for MdTemperature {
+    type Err = &'static str;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let mut points = Vec::new();
+        for pair in input.split(',') {
+            let (step, kelvin) = pair
+                .trim()
+                .split_once(':')
+                .ok_or("Use step:K pairs, e.g. 0:300,500:500,1000:300.")?;
+            let step = step
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "Use whole step numbers.")?;
+            if points.last().map_or(step != 0, |&(last, _)| step <= last) {
+                return Err("Start at step 0 and use strictly increasing steps.");
+            }
+            let kelvin = kelvin
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|t| t.is_finite() && *t >= 0.)
+                .ok_or("Use finite temperatures of at least 0 K.")?;
+            points.push((step, kelvin));
+        }
+        if points.len() < 2 {
+            return Err("Enter at least two step:K pairs.");
+        }
+        Ok(Self(points))
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct MdOptions {
-    pub temperature_k: f64,
+    pub temperature: MdTemperature,
     pub timestep_fs: f64,
     /// Langevin friction γ; 0 gives plain velocity-Verlet NVE.
     pub friction_per_fs: f64,
@@ -90,15 +155,18 @@ pub struct MdFrame {
 #[derive(Debug)]
 pub struct MdReport {
     pub engine: Engine,
+    pub uhf: u32,
+    /// Accuracy passed to the SCF solver, if explicitly set by the caller or MD driver.
+    pub scf_accuracy: Option<f64>,
     pub backend_label: String,
     pub frames: Vec<MdFrame>,
 }
 
 /// One evaluation in eV and Å.
-struct Point {
-    energy_ev: f64,
-    forces_ev_per_ang: Vec<[f64; 3]>,
-    stress_gpa: Option<Mat3>,
+pub struct Point {
+    pub energy_ev: f64,
+    pub forces_ev_per_ang: Vec<[f64; 3]>,
+    pub stress_gpa: Option<Mat3>,
 }
 
 /// Relax atoms and lattice of the periodic ML Potential `job` (its `mlip.cell_ang`).
@@ -113,7 +181,8 @@ pub fn run_cell_opt(
         Failure::Other("Cell + ions relaxation needs a periodic ML Potential cell".into())
     })?;
     check_fixed(&job)?;
-    let (mut session, engine, mut backend_label) = start(executable, &job, cancel)?;
+    let (mut session, engine, mut backend_label, uhf) =
+        start(executable, &job, opts.max_steps, cancel)?;
     let (converged, frames) = cell_opt(
         job.positions.clone(),
         cell,
@@ -127,6 +196,7 @@ pub fn run_cell_opt(
                 &mut backend_label,
                 positions,
                 Some(cell),
+                false,
                 cancel,
             )
         },
@@ -134,10 +204,26 @@ pub fn run_cell_opt(
     let _ = session.close(cancel);
     Ok(CellOptReport {
         engine,
+        uhf,
         backend_label,
         converged,
         frames,
     })
+}
+
+/// Fixed-cell MD has its own evaluator. The existing worker handles Orb and xTB.
+pub struct MdJob {
+    pub job: Job,
+    pub fixed_cell: Option<(FixedModel, Mat3)>,
+}
+
+impl From<Job> for MdJob {
+    fn from(job: Job) -> Self {
+        Self {
+            job,
+            fixed_cell: None,
+        }
+    }
 }
 
 /// Langevin NVT dynamics of `job`, periodic when `job.mlip.cell_ang` is set.
@@ -148,23 +234,137 @@ pub fn run_nvt_md(
     cancel: &Cancel,
     mut on_frame: impl FnMut(&MdFrame),
 ) -> Result<MdReport, Failure> {
+    run_nvt_md_sampled(executable, job, opts, 1, cancel, |step| {
+        on_frame(step.saved.expect("every step is saved at interval one"));
+    })
+}
+
+/// Borrowed live state. Only retained steps allocate a trajectory frame.
+pub struct MdStep<'a> {
+    pub step: usize,
+    pub positions_ang: &'a [[f64; 3]],
+    pub temperature_k: f64,
+    pub saved: Option<&'a MdFrame>,
+}
+
+/// Run the same dynamics as [`run_nvt_md`] and retain step zero, each multiple
+/// of `save_every`, and the final step. The save interval must be at least one.
+/// `on_step` receives every step starting at zero, including the unsaved
+/// coordinates for live display between widely spaced snapshots.
+pub fn run_nvt_md_sampled(
+    executable: &Path,
+    job: impl Into<MdJob>,
+    opts: MdOptions,
+    save_every: usize,
+    cancel: &Cancel,
+    on_step: impl FnMut(MdStep<'_>),
+) -> Result<MdReport, Failure> {
+    run_md(
+        executable,
+        job.into(),
+        opts,
+        save_every,
+        false,
+        cancel,
+        on_step,
+    )
+}
+
+/// Deliver the same saved frames as [`run_nvt_md_sampled`] to a file writer,
+/// keeping only the initial and final frames in memory after the run.
+pub fn run_nvt_md_streaming(
+    executable: &Path,
+    job: impl Into<MdJob>,
+    opts: MdOptions,
+    save_every: usize,
+    cancel: &Cancel,
+    on_step: impl FnMut(MdStep<'_>),
+) -> Result<MdReport, Failure> {
+    run_md(
+        executable,
+        job.into(),
+        opts,
+        save_every,
+        true,
+        cancel,
+        on_step,
+    )
+}
+
+fn run_md(
+    executable: &Path,
+    MdJob {
+        mut job,
+        fixed_cell,
+    }: MdJob,
+    opts: MdOptions,
+    save_every: usize,
+    stream: bool,
+    cancel: &Cancel,
+    mut on_step: impl FnMut(MdStep<'_>),
+) -> Result<MdReport, Failure> {
+    let save_every = NonZeroUsize::new(save_every).ok_or_else(|| {
+        Failure::Other("the molecular dynamics save interval must be at least one step".into())
+    })?;
     check_fixed(&job)?;
     let masses = masses(&job)?;
+    if let Some((model, cell)) = fixed_cell {
+        let mut evaluator = model.open(&job, cell, cancel)?;
+        let frames = nvt_md(
+            &masses,
+            job.positions,
+            Some(cell),
+            &job.fixed,
+            &opts,
+            save_every,
+            stream,
+            cancel,
+            &mut on_step,
+            |positions| evaluator.evaluate(positions, cancel),
+        )?;
+        return Ok(MdReport {
+            engine: model.engine(),
+            uhf: job.uhf,
+            scf_accuracy: None,
+            backend_label: model.backend().into(),
+            frames,
+        });
+    }
+    // Small residual force errors can accumulate into systematic energy drift.
+    // Set this before opening the calculator so integral screening matches the SCF.
+    if job.method == Method::Gfn2 {
+        job.scf.accuracy.get_or_insert(0.01);
+    }
     let cell = job.mlip.as_ref().and_then(|m| m.cell_ang);
-    let (mut session, engine, mut backend_label) = start(executable, &job, cancel)?;
+    let (mut session, engine, mut backend_label, uhf) =
+        start(executable, &job, opts.steps, cancel)?;
+    let md_step = job.method == Method::Gfn2 && uhf == 0;
     let frames = nvt_md(
         &masses,
-        job.positions.clone(),
+        job.positions,
         cell,
         &job.fixed,
         &opts,
+        save_every,
+        stream,
         cancel,
-        &mut on_frame,
-        |positions| evaluate(&mut session, &mut backend_label, positions, None, cancel),
+        &mut on_step,
+        |positions| {
+            evaluate(
+                &mut session,
+                &mut backend_label,
+                positions,
+                None,
+                md_step,
+                cancel,
+            )
+        },
     )?;
     let _ = session.close(cancel);
     Ok(MdReport {
         engine,
+        uhf,
+        scf_accuracy: job.scf.accuracy,
         backend_label,
         frames,
     })
@@ -173,18 +373,19 @@ pub fn run_nvt_md(
 fn start(
     executable: &Path,
     job: &Job,
+    steps: usize,
     cancel: &Cancel,
-) -> Result<(Session, Engine, String), Failure> {
-    let limits = Limits::default();
+) -> Result<(Session, Engine, String, u32), Failure> {
+    let limits = Limits::for_trajectory(job.threads, steps);
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(worker_failure)?;
     let engine = hello
-        .engine
+        .engine_for(job.method)
         .ok_or_else(|| worker_failure(Error::Unavailable))?;
     let mut open = job_open(job, limits.heap_bytes);
     let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
         .map_err(worker_failure)?;
-    Ok((session, engine, opened.numerics))
+    Ok((session, engine, opened.numerics, opened.uhf))
 }
 
 fn evaluate(
@@ -192,6 +393,7 @@ fn evaluate(
     backend_label: &mut String,
     positions: &[[f64; 3]],
     cell_ang: Option<Mat3>,
+    md_step: bool,
     cancel: &Cancel,
 ) -> Result<Point, Failure> {
     let request = Compute {
@@ -199,6 +401,7 @@ fn evaluate(
         units: Units::Angstrom,
         gradient: true,
         cell_ang,
+        md_step,
         ..Compute::default()
     };
     let computed = session.compute(&request, cancel).map_err(worker_failure)?;
@@ -584,12 +787,25 @@ fn nvt_md(
     cell: Option<Mat3>,
     fixed: &[usize],
     opts: &MdOptions,
+    save_every: NonZeroUsize,
+    stream: bool,
     cancel: &Cancel,
-    on_frame: &mut impl FnMut(&MdFrame),
+    on_step: &mut impl FnMut(MdStep<'_>),
     mut evaluate: impl FnMut(&[[f64; 3]]) -> Result<Point, Failure>,
 ) -> Result<Vec<MdFrame>, Failure> {
     let valid = |x: f64| x.is_finite() && x >= 0.0;
-    if !valid(opts.temperature_k)
+    let mut bath_k = opts.temperature.target_k(0);
+    if opts
+        .temperature
+        .scheduled_steps()
+        .is_some_and(|steps| steps != opts.steps || opts.friction_per_fs == 0.)
+    {
+        return Err(Failure::Other(
+            "a temperature schedule requires Langevin friction and must end at the final step"
+                .into(),
+        ));
+    }
+    if !valid(bath_k)
         || !valid(opts.friction_per_fs)
         || !(opts.timestep_fs.is_finite() && opts.timestep_fs > 0.0)
     {
@@ -600,12 +816,10 @@ fn nvt_md(
     let n = positions.len();
     let free: Vec<bool> = (0..n).map(|i| !fixed.contains(&i)).collect();
     let n_free = free.iter().filter(|&&f| f).count();
-    let kt = BOLTZMANN_EV_PER_K * opts.temperature_k;
-    // Thermal velocity spread per atom (Å/fs).
-    let sigma: Vec<f64> = masses
-        .iter()
-        .map(|m| (kt * ACCEL_PER_EV_ANG_AMU / m).sqrt())
-        .collect();
+    // Thermal velocity spread per atom (Å/fs). Keep the same array across ramps.
+    let thermal_sigma =
+        |kelvin: f64, mass: f64| (BOLTZMANN_EV_PER_K * kelvin * ACCEL_PER_EV_ANG_AMU / mass).sqrt();
+    let mut sigma: Vec<f64> = masses.iter().map(|&m| thermal_sigma(bath_k, m)).collect();
     let mut rng = Rng::new(opts.seed);
     let mut velocities: Vec<[f64; 3]> = (0..n)
         .map(|i| {
@@ -645,37 +859,51 @@ fn nvt_md(
     let c2 = (1.0 - c1 * c1).max(0.0).sqrt();
 
     let mut point = evaluate(&positions)?;
-    let frame = |step: usize, point: &Point, positions: &[[f64; 3]], velocities: &[[f64; 3]]| {
-        let kinetic_ev = velocities
-            .iter()
-            .zip(masses)
-            .map(|(v, m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
-            .sum::<f64>()
-            / ACCEL_PER_EV_ANG_AMU;
-        let temperature_k = if dof == 0 {
-            0.0
-        } else {
-            2.0 * kinetic_ev / (dof as f64 * BOLTZMANN_EV_PER_K)
+    let mut frames = Vec::new();
+    let mut record =
+        |step: usize, point: &Point, positions: &[[f64; 3]], velocities: &[[f64; 3]]| {
+            let kinetic_ev = velocities
+                .iter()
+                .zip(masses)
+                .map(|(v, m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
+                .sum::<f64>()
+                / ACCEL_PER_EV_ANG_AMU;
+            let temperature_k = if dof == 0 {
+                0.0
+            } else {
+                2.0 * kinetic_ev / (dof as f64 * BOLTZMANN_EV_PER_K)
+            };
+            let saved = if step == opts.steps || step.is_multiple_of(save_every.get()) {
+                let pressure_gpa = cell.zip(point.stress_gpa).map(|(cell, s)| {
+                    -(s[0][0] + s[1][1] + s[2][2]) / 3.0
+                        + 2.0 * kinetic_ev / (3.0 * volume(cell)) * GPA_PER_EV_PER_ANG3
+                });
+                frames.push(MdFrame {
+                    step,
+                    time_fs: step as f64 * dt,
+                    potential_ev: point.energy_ev,
+                    kinetic_ev,
+                    temperature_k,
+                    fmax_ev_per_ang: fmax(&point.forces_ev_per_ang, &free),
+                    pressure_gpa,
+                    positions_ang: positions.to_vec(),
+                    forces_ev_per_ang: point.forces_ev_per_ang.clone(),
+                });
+                frames.last()
+            } else {
+                None
+            };
+            on_step(MdStep {
+                step,
+                positions_ang: positions,
+                temperature_k,
+                saved,
+            });
+            if stream && saved.is_some() && step != 0 && step != opts.steps {
+                frames.pop();
+            }
         };
-        let pressure_gpa = cell.zip(point.stress_gpa).map(|(cell, s)| {
-            -(s[0][0] + s[1][1] + s[2][2]) / 3.0
-                + 2.0 * kinetic_ev / (3.0 * volume(cell)) * GPA_PER_EV_PER_ANG3
-        });
-        MdFrame {
-            step,
-            time_fs: step as f64 * dt,
-            potential_ev: point.energy_ev,
-            kinetic_ev,
-            temperature_k,
-            fmax_ev_per_ang: fmax(&point.forces_ev_per_ang, &free),
-            pressure_gpa,
-            positions_ang: positions.to_vec(),
-            forces_ev_per_ang: point.forces_ev_per_ang.clone(),
-        }
-    };
-    let first = frame(0, &point, &positions, &velocities);
-    on_frame(&first);
-    let mut frames = vec![first];
+    record(0, &point, &positions, &velocities);
 
     let kick = |velocities: &mut [[f64; 3]], point: &Point| {
         for i in (0..n).filter(|&i| free[i]) {
@@ -698,6 +926,14 @@ fn nvt_md(
         }
         kick(&mut velocities, &point);
         drift(&mut positions, &velocities);
+        // Change only the Langevin noise amplitude. Never reseed or rescale velocities.
+        let target = opts.temperature.target_k(step);
+        if target != bath_k {
+            bath_k = target;
+            for (spread, &mass) in sigma.iter_mut().zip(masses) {
+                *spread = thermal_sigma(bath_k, mass);
+            }
+        }
         for i in (0..n).filter(|&i| free[i]) {
             for v in &mut velocities[i] {
                 *v = c1 * *v + c2 * sigma[i] * rng.gaussian();
@@ -706,9 +942,7 @@ fn nvt_md(
         drift(&mut positions, &velocities);
         point = evaluate(&positions)?;
         kick(&mut velocities, &point);
-        let frame = frame(step, &point, &positions, &velocities);
-        on_frame(&frame);
-        frames.push(frame);
+        record(step, &point, &positions, &velocities);
     }
     Ok(frames)
 }

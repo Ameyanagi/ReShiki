@@ -50,6 +50,30 @@ fn actual_termination_reaps_direct_child() {
 
 #[cfg(unix)]
 #[test]
+fn input_readiness_wakes_while_a_large_request_is_still_being_written() {
+    // The child drains stdin without producing any output before EOF.
+    let mut command = Command::new("wc");
+    command.arg("-c");
+    let mut child = spawn_session(&mut command, limits()).unwrap();
+    let request = vec![0_u8; 2 * 1024 * 1024];
+    let mut written = child.write_input(&request).unwrap();
+    assert!(written < request.len());
+    let started = Instant::now();
+    while written < request.len() {
+        child.wait_for_io(Duration::from_secs(3), true).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        match child.write_input(&request[written..]) {
+            Ok(count) => written += count,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+            Err(error) => panic!("Could not write large request: {error}"),
+        }
+    }
+    child.close_input();
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
 fn output_readiness_wakes_for_both_pipes_and_ignores_drained_eof() {
     fn chunk(child: &mut Child, errors: bool, expected: &[u8]) {
         let started = Instant::now();

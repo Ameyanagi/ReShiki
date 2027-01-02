@@ -17,7 +17,7 @@ use reshiki_model::{
 /// default budget allows.
 pub const EXPORT_PNG_PIXELS: u64 = 16_000_000;
 
-/// Read `data` as `format`: `rsk` (a native drawing), `mol`, `smiles`, `inchi`,
+/// Read `data` as `format`: `rsk` (a native drawing), `mol`, `smiles`, `smarts`, `inchi`,
 /// `cdxml`, `cdx` (the binary file), `rxn`, `rsmi` or `auto`, which tells the
 /// text formats apart.
 pub async fn read(data: Vec<u8>, format: &str) -> Result<Document, String> {
@@ -152,16 +152,17 @@ impl SvgText {
 
 /// The `format` names [`read`] accepts.
 pub const INPUT: &[&str] = &[
-    "auto", "rsk", "reshiki", "mol", "smiles", "inchi", "cdxml", "cdx", "rxn", "rsmi",
+    "auto", "rsk", "reshiki", "mol", "smiles", "smarts", "inchi", "cdxml", "cdx", "rxn", "rsmi",
 ];
 
 /// The `format` names [`write`] accepts.
 pub const OUTPUT: &[&str] = &[
-    "rsk", "reshiki", "svg", "png", "pdf", "mol", "smiles", "inchi", "cdxml", "cdx", "rxn", "rsmi",
+    "rsk", "reshiki", "svg", "png", "pdf", "mol", "smiles", "smarts", "inchi", "cdxml", "cdx",
+    "rxn", "rsmi",
 ];
 
 /// Write `doc` as `format`: `rsk`, a figure (`svg`, `png` or `pdf`, as the
-/// app's Export makes it) or a chemistry format (`mol`, `smiles`, `inchi`,
+/// app's Export makes it) or a chemistry format (`mol`, `smiles`, `smarts`, `inchi`,
 /// `cdxml`, `cdx`, `rxn` or `rsmi`).
 pub async fn write(doc: Document, format: &str) -> Result<Vec<u8>, String> {
     write_with_engine(doc, format, &LocalEngine::default()).await
@@ -233,7 +234,7 @@ pub async fn write_with_details(
     }
     match format {
         "rsk" | "reshiki" => Ok((doc.file_json()?, Vec::new())),
-        "mol" | "smiles" | "inchi" | "cdxml" | "cdx" | "rxn" | "rsmi" => {
+        "mol" | "smiles" | "smarts" | "inchi" | "cdxml" | "cdx" | "rxn" | "rsmi" => {
             let mut request = Request::molecule("export", doc);
             request.format = Some(format.into());
             let response = engine.request(request).await?;

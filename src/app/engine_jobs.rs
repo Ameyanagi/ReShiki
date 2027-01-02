@@ -210,14 +210,23 @@ impl App {
         }
     }
 
+    fn structure_request(&self) -> Request {
+        let text = self.imports.input.text();
+        if self.imports.kind == super::import::InputKind::Smarts {
+            Request::import("smarts", &text)
+        } else {
+            input_request(&text)
+        }
+    }
+
     pub(super) fn insert_input(&mut self) -> Task<Message> {
         if self.imports.kind == super::import::InputKind::Name {
             return self.naming_action(super::naming::Action::InsertName);
         }
-        self.run(input_request(&self.imports.input.text()), Job::Insert)
+        self.run(self.structure_request(), Job::Insert)
     }
     pub(super) fn import_input(&mut self) -> Task<Message> {
-        self.run(input_request(&self.imports.input.text()), Job::Import)
+        self.run(self.structure_request(), Job::Import)
     }
     pub(super) fn insert_example(&mut self, smiles: &'static str) -> Task<Message> {
         self.imports.kind = super::import::InputKind::Structure;

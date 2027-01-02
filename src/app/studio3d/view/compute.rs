@@ -30,6 +30,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
         MlipModel::OrbMolV2Fp32 => "OrbMol-v2 · FP32",
         MlipModel::OrbV3Omat => "Orb-v3 OMat",
         MlipModel::UmaS1p1 => "UMA-S-1p1",
+        MlipModel::MaceMetal => "MACE-MP-0b3 · Metal",
         MlipModel::MaceMp0b3 => "MACE-MP-0b3",
         MlipModel::SevenNetOmpa => "SevenNet-MF",
         MlipModel::LocalDemo => "Local Preview",
@@ -63,7 +64,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
         .width(Length::FillPortion(3))
     ]
     .spacing(6);
-    if cfg.mlip_model.is_external_worker() {
+    if cfg.mlip_model.is_external_worker() || cfg.mlip_model == MlipModel::MaceMetal {
         selectors = selectors.push(
             column![
                 text("Device").size(10.5).style(muted_text),
@@ -81,7 +82,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
     }
 
     let mut picker = column![selectors].spacing(4);
-    if cfg.mlip_model.is_native_mlip() && !expanded {
+    if cfg.mlip_model.catalog_id().is_some() && !expanded {
         use crate::appearance::MlipDevicePref;
         let devices = row(MlipDevicePref::ALL.map(|device| {
             let label = if device == MlipDevicePref::Gpu {
@@ -398,11 +399,20 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 mlip_picker(studio, mlip)
                     .map(move |input| Action::MlipInput(scope, model, Box::new(input)))
             }
+            BackendFamily::ForceField if is_periodic => segmented_with_reasons(
+                [(
+                    "Polymer FF · PE, iPP, PET · CPU",
+                    cfg.polymer_ff,
+                    Action::SetBackendFamily(BackendFamily::ForceField),
+                    BackendFamily::ForceField.unavailability(true),
+                )],
+                Length::Fill,
+            ),
             BackendFamily::ForceField => segmented_with_reasons(
                 [ForceFieldKind::Mmff94s, ForceFieldKind::Uff].map(|ff| {
                     (
                         ff.label(),
-                        cfg.force_field == ff,
+                        !cfg.polymer_ff && cfg.force_field == ff,
                         Action::SetForceField(ff),
                         BackendFamily::ForceField.unavailability(is_periodic),
                     )
@@ -494,7 +504,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     }
     if cfg.unavailable_saved_method.is_none()
         && (cfg.family == BackendFamily::Xtb
-            || cfg.family == BackendFamily::Mlip && cfg.mlip_model.is_native_mlip())
+            || cfg.family == BackendFamily::Mlip && cfg.mlip_model.catalog_id().is_some())
         && !studio.structure.atoms.is_empty()
     {
         let charge = input.charge;
@@ -560,13 +570,95 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             ));
         }
         ComputeTask::MolecularDynamics => {
-            engine_card = engine_card.push(
-                row![
-                    labeled_input("Max steps", &cfg.steps_input, Action::SetStepsInput),
-                    labeled_input("T (K)", &cfg.temp_k_input, Action::SetTempInput),
-                ]
-                .spacing(6),
-            );
+            let native = native_ready && (is_periodic || cfg.family != BackendFamily::ForceField);
+            let scheduled = !cfg.md_schedule_input.trim().is_empty();
+            let show_controls = native || cfg.custom_md_protocol();
+            if show_controls {
+                engine_card = engine_card.push(super::labeled_input_with_hint(
+                    "Schedule (step:K, optional)",
+                    "0:300,500:500,1000:300",
+                    &cfg.md_schedule_input,
+                    Action::SetMdScheduleInput,
+                ));
+            }
+            let mut settings = row![].spacing(6).align_y(Alignment::End);
+            if !scheduled {
+                settings = settings
+                    .push(labeled_input(
+                        "Steps",
+                        cfg.step_count_input(),
+                        Action::SetStepsInput,
+                    ))
+                    .push(labeled_input(
+                        "T (K)",
+                        &cfg.temp_k_input,
+                        Action::SetTempInput,
+                    ));
+            }
+            if show_controls {
+                settings = settings.push(labeled_input(
+                    "Step (fs)",
+                    &cfg.md_timestep_input,
+                    Action::SetMdTimestepInput,
+                ));
+                if scheduled {
+                    settings = settings.push(
+                        reshiki::accessibility::button(
+                            "studio3d-clear-schedule",
+                            "Clear schedule",
+                            text("Clear schedule").size(11.5),
+                        )
+                        .style(secondary)
+                        .on_press(Action::SetMdScheduleInput(String::new())),
+                    );
+                }
+            }
+            engine_card = engine_card.push(settings);
+            if native && !scheduled {
+                engine_card = engine_card.push(
+                    reshiki::accessibility::button(
+                        "studio3d-heat-cool",
+                        "Use heat and cool example",
+                        text("Heat & cool · 300 → 500 → 300 K")
+                            .size(11.5)
+                            .center()
+                            .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .style(secondary)
+                    .on_press(Action::UseHeatCoolExample),
+                );
+            }
+            if native
+                && unavailable.is_none()
+                && !studio.compute_job.running()
+                && let Ok(dt) = cfg.md_timestep_fs()
+            {
+                let steps = cfg.max_steps();
+                let atoms = studio.structure.atoms.len();
+                let stride = cfg.md_save_every(atoms);
+                let frames = 1 + steps.div_ceil(stride);
+                let mut note = format!(
+                    "{atoms} atoms · {steps} steps · {:.3} ps · {frames} frames",
+                    steps as f64 * dt / 1000.
+                );
+                if stride > 1 {
+                    note.push_str(&format!(" · every {stride} steps + final"));
+                }
+                if scheduled {
+                    note.push_str("\nFixed volume · linear ramps between targets.");
+                }
+                if is_periodic && studio.repeat != [1, 1, 1] {
+                    note.push_str(
+                        "\nMD excludes preview copies. To include them, choose Cell → Bake supercell.",
+                    );
+                }
+                engine_card = engine_card.push(reshiki::accessibility::static_text(
+                    "studio3d-md-plan",
+                    note.clone(),
+                    text(note).size(11).style(muted_text),
+                ));
+            }
         }
         ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
             let params_row = if uses_native_preset {
@@ -654,21 +746,37 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     engine_card = column![].spacing(7);
     let has_unapplied_traj = studio.previewing();
 
+    if let Some(md) = studio.live_md() {
+        let fraction = md.step as f32 / md.steps as f32;
+        let step = format!("Step {} / {} · {:.0}%", md.step, md.steps, 100. * fraction);
+        engine_card = engine_card
+            .push(reshiki::accessibility::status(
+                "studio3d-md-progress",
+                step.clone(),
+                text(step).font(semibold()).size(12),
+            ))
+            .push(iced::widget::progress_bar(0.0..=1., fraction).girth(5));
+        if md.step > 0 && md.seconds > 0. {
+            let rate = md.step as f64 / md.seconds;
+            let remaining = ((md.steps - md.step) as f64 / rate).ceil() as u64;
+            let eta = if remaining < 60 {
+                format!("{remaining} s")
+            } else {
+                format!("{} min {} s", remaining / 60, remaining % 60)
+            };
+            let detail = format!("{rate:.2} steps/s · ~{eta} left");
+            engine_card = engine_card.push(reshiki::accessibility::status(
+                "studio3d-md-rate",
+                detail.clone(),
+                text(detail).size(11).style(muted_text),
+            ));
+        }
+    }
     if studio.compute_job.running() {
         engine_card = engine_card.push(
             row![
-                full_button(
-                    if studio.compute_is_scan {
-                        "Running relaxed scan…"
-                    } else if studio.compute_is_worker {
-                        "Running worker…"
-                    } else {
-                        "Running calculation…"
-                    },
-                    12.0,
-                    [7, 10]
-                )
-                .style(secondary),
+                full_button(format!("Running {}…", studio.running_engine), 12.0, [7, 10])
+                    .style(secondary),
                 compute_button(
                     studio,
                     "studio3d-cancel-compute",
@@ -763,7 +871,8 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         }));
     }
 
-    if let Some(res) = &studio.compute_result
+    if studio.live_md().is_none()
+        && let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
     {
         let max_frame = res.frames.len().saturating_sub(1);
@@ -1056,6 +1165,16 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                     .style(muted_text),
                 Space::new().width(Length::Fill),
                 text(format!("{t_k:.0} K{time_suffix}"))
+                    .size(12)
+                    .font(Font::MONOSPACE),
+            ]);
+        }
+
+        if let Some(target) = frame.target_temperature_k {
+            res_col = res_col.push(row![
+                text("Target temperature").size(11.5).style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!("{target:.0} K"))
                     .size(12)
                     .font(Font::MONOSPACE),
             ]);

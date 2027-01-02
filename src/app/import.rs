@@ -22,11 +22,12 @@ pub(super) const SVG_IMPORT: &str = "Import SVG as drawing…";
 pub enum InputKind {
     #[default]
     Structure,
+    Smarts,
     Name,
 }
 /// File extensions inserted as structures, with their import format. An SD
 /// file is read one record at a time.
-const STRUCTURES: [(&str, &str); 8] = [
+const STRUCTURES: [(&str, &str); 9] = [
     ("mol", "mol"),
     ("sdf", "mol"),
     ("rxn", "rxn"),
@@ -35,6 +36,7 @@ const STRUCTURES: [(&str, &str); 8] = [
     ("cds", "cdx"),
     ("smi", "smiles"),
     ("smiles", "smiles"),
+    ("smarts", "smarts"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,6 +137,7 @@ fn detect(text: &str) -> Option<&'static str> {
 }
 fn format_name(format: &str) -> &'static str {
     match format {
+        "smarts" => "SMARTS",
         "inchi" => "InChI",
         "rxn" => "RXN",
         "mol" => "MOL",
@@ -741,7 +744,7 @@ impl App {
                 self.imports.kind = kind;
                 self.imports.menu = false;
                 self.imports.examples_menu = false;
-                if kind == InputKind::Structure {
+                if kind != InputKind::Name {
                     self.cancel_name_import();
                 }
                 return self.focus_import_input();
@@ -1211,6 +1214,14 @@ impl App {
             .style(super::workspace::control(kind == InputKind::Structure))
             .on_press(Message::Imports(Action::InputKind(InputKind::Structure))),
             reshiki::accessibility::button(
+                "import-kind-smarts",
+                "Import SMARTS query",
+                text("SMARTS").size(12),
+            )
+            .checked(kind == InputKind::Smarts)
+            .style(super::workspace::control(kind == InputKind::Smarts))
+            .on_press(Message::Imports(Action::InputKind(InputKind::Smarts))),
+            reshiki::accessibility::button(
                 "import-kind-name",
                 "Import chemical name",
                 text("Name").size(12),
@@ -1221,7 +1232,7 @@ impl App {
         ]
         .spacing(4);
         let body = match kind {
-            InputKind::Structure => self.structure_import_panel(),
+            InputKind::Structure | InputKind::Smarts => self.structure_import_panel(),
             InputKind::Name => self.name_import_panel(),
         };
         column![modes, body].spacing(12).into()
@@ -1229,7 +1240,7 @@ impl App {
 
     pub(super) fn import_input_id(&self) -> &'static str {
         match self.imports.kind {
-            InputKind::Structure => INPUT,
+            InputKind::Structure | InputKind::Smarts => INPUT,
             InputKind::Name => "import-name",
         }
     }
@@ -1237,7 +1248,7 @@ impl App {
     /// Reopening Import keeps its draft ready to replace in one paste.
     pub(super) fn focus_import_input(&mut self) -> Task<Message> {
         let focus = iced::widget::operation::focus(self.import_input_id());
-        if self.imports.kind == InputKind::Structure {
+        if self.imports.kind != InputKind::Name {
             self.imports.input.perform(text_editor::Action::SelectAll);
             focus
         } else {
@@ -1248,10 +1259,16 @@ impl App {
     fn structure_import_panel(&self) -> Element<'_, Message> {
         let state = &self.imports;
         let ready = state.format.is_some() && !self.tab.busy;
+        let smarts = state.kind == InputKind::Smarts;
         let editor = text_editor(&state.input)
             .id(INPUT)
             .placeholder(format!(
-                "Paste SMILES, reaction SMILES, InChI, MOL, RXN or CDXML\n{} inserts",
+                "{}\n{} inserts",
+                if smarts {
+                    "Paste a SMARTS query, e.g. [#6;R](=[#8])"
+                } else {
+                    "Paste SMILES, reaction SMILES, InChI, MOL, RXN or CDXML"
+                },
                 super::shortcuts::keys(iced::keyboard::Modifiers::COMMAND, "Enter")
             ))
             .on_action(|a| Message::Imports(Action::Edit(a)))
@@ -1282,7 +1299,11 @@ impl App {
             .style(crate::appearance::editor_style);
         let editor = reshiki::accessibility::editor(
             INPUT,
-            "Structure or reaction to import",
+            if smarts {
+                "SMARTS query to import"
+            } else {
+                "Structure or reaction to import"
+            },
             state.input.text(),
             editor,
             |value| Message::Imports(Action::ReplaceText(value)),
@@ -1337,7 +1358,11 @@ impl App {
                 text(
                     state
                         .format
-                        .map(|f| format!("Detected: {}", format_name(f)))
+                        .map(|f| if smarts {
+                            "SMARTS query".into()
+                        } else {
+                            format!("Detected: {}", format_name(f))
+                        })
                         .unwrap_or_default()
                 )
                 .size(11)
@@ -1370,6 +1395,13 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
+        if smarts {
+            return column![
+                editor, actions,
+                text("Select a query atom and press Enter to edit its predicate. Use Copy as SMARTS to copy the selection or drawing.")
+                    .size(11).style(muted_text)
+            ].spacing(8).into();
+        }
         // 11 px keeps the three controls on one line in the 300 px inspector.
         let field = |id, label| {
             reshiki::accessibility::button(id, label, text(label).size(11))

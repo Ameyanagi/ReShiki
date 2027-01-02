@@ -545,7 +545,7 @@ fn empty_structure_and_unsupported_families_do_not_offer_a_calculation() {
         }
         assert_eq!(
             family.unavailability(true).is_none(),
-            family == BackendFamily::Mlip
+            matches!(family, BackendFamily::Mlip | BackendFamily::ForceField)
         );
     }
     assert_eq!(

@@ -225,17 +225,31 @@ pub enum ChemicalFormat {
     #[default]
     Mol,
     Smiles,
+    Smarts,
     Inchi,
     Cdxml,
     Cdx,
 }
 impl ChemicalFormat {
-    pub(super) const ALL: [Self; 5] =
-        [Self::Mol, Self::Smiles, Self::Inchi, Self::Cdxml, Self::Cdx];
+    pub(super) const ALL: [Self; 6] = [
+        Self::Mol,
+        Self::Smiles,
+        Self::Smarts,
+        Self::Inchi,
+        Self::Cdxml,
+        Self::Cdx,
+    ];
     /// The formats in menu order: the Settings ChemDraw format before the other one.
-    pub(super) fn ordered(chemdraw: ChemDrawFormat) -> [Self; 5] {
-        let [mol, smiles, inchi, ..] = Self::ALL;
-        [mol, smiles, inchi, chemdraw.into(), chemdraw.other().into()]
+    pub(super) fn ordered(chemdraw: ChemDrawFormat) -> [Self; 6] {
+        let [mol, smiles, smarts, inchi, ..] = Self::ALL;
+        [
+            mol,
+            smiles,
+            smarts,
+            inchi,
+            chemdraw.into(),
+            chemdraw.other().into(),
+        ]
     }
     pub(super) fn chemdraw(self) -> bool {
         matches!(self, Self::Cdxml | Self::Cdx)
@@ -244,6 +258,7 @@ impl ChemicalFormat {
         match self {
             Self::Mol => "mol",
             Self::Smiles => "smiles",
+            Self::Smarts => "smarts",
             Self::Inchi => "inchi",
             Self::Cdxml => "cdxml",
             Self::Cdx => "cdx",
@@ -254,6 +269,7 @@ impl ChemicalFormat {
         match self {
             Self::Mol => CopyFormat::Mol,
             Self::Smiles => CopyFormat::Smiles,
+            Self::Smarts => CopyFormat::Smarts,
             Self::Inchi => CopyFormat::Inchi,
             Self::Cdxml => CopyFormat::Cdxml,
             Self::Cdx => CopyFormat::Cdx,
@@ -263,6 +279,7 @@ impl ChemicalFormat {
         match self {
             Self::Mol => "Molecular structure and coordinates for chemistry software.",
             Self::Smiles => "A text representation of the molecular structure.",
+            Self::Smarts => "A substructure query that keeps SMARTS predicates.",
             Self::Inchi => "A standardized molecular identifier.",
             Self::Cdxml => "An editable ChemDraw drawing, as text.",
             Self::Cdx => "An editable ChemDraw drawing, as a binary file.",
@@ -282,6 +299,7 @@ impl std::fmt::Display for ChemicalFormat {
         f.write_str(match self {
             Self::Mol => "MOL structure",
             Self::Smiles => "SMILES text",
+            Self::Smarts => "SMARTS query",
             Self::Inchi => "InChI identifier",
             Self::Cdxml => "CDXML drawing",
             Self::Cdx => "CDX drawing",
@@ -321,6 +339,7 @@ pub enum Action {
     Attachment(reshiki::attachments::Kind),
     DepthBonds,
     RingArc,
+    ImplicitSmartsBond,
     StereoGroup(GroupChoice),
     RenumberStereoGroups,
     PropertiesCalculated(PropertyKey, Box<Result<Analysis, String>>),
@@ -541,6 +560,7 @@ impl State {
             | Action::Centroid
             | Action::Attachment(_)
             | Action::RingArc
+            | Action::ImplicitSmartsBond
             | Action::StereoGroup(_)
             | Action::RenumberStereoGroups
             | Action::DepthBonds
@@ -901,6 +921,7 @@ impl App {
                 | Action::Attachment(_)
                 | Action::DepthBonds
                 | Action::RingArc
+                | Action::ImplicitSmartsBond
                 | Action::StereoGroup(_)
                 | Action::RenumberStereoGroups
         ) && self.refuse_model_view_geometry()
@@ -927,6 +948,20 @@ impl App {
                     "inspector-content",
                     iced::widget::operation::RelativeOffset { x: 0., y: 0. },
                 )
+            }
+            Action::ImplicitSmartsBond => {
+                let before = self.tab.doc.clone();
+                for bond in &mut self.tab.doc.bonds {
+                    if self.tab.selected.contains(&bond.a)
+                        && self.tab.selected.contains(&bond.b)
+                        && bond.smarts.is_some()
+                    {
+                        BondPreset::Single.apply(bond);
+                        bond.smarts = Some(String::new());
+                    }
+                }
+                self.changed(before);
+                Task::none()
             }
             Action::RingArc => {
                 let before = self.tab.doc.clone();
@@ -2424,14 +2459,40 @@ impl App {
     ) -> iced::widget::Column<'_, Message> {
         let preset =
             BondPreset::of(first).filter(|p| bonds.iter().all(|b| BondPreset::of(b) == Some(*p)));
-        let mut controls = column![
-            text("Style").size(11).style(muted_text),
-            crate::appearance::pick_list(BondPreset::ALL, preset, Message::ApplyBondPreset)
-                .placeholder("Mixed bond styles")
+        let mut controls = if bonds.iter().all(|b| b.smarts.is_some()) {
+            let implicit = bonds.iter().all(|b| b.smarts.as_deref() == Some(""));
+            let explicit = bonds.iter().all(|b| b.smarts.as_deref() != Some(""));
+            column![
+                text("SMARTS bond").size(11).style(muted_text),
+                crate::appearance::pick_list(
+                    [BondPreset::Single, BondPreset::Double, BondPreset::Triple],
+                    preset.filter(|_| explicit),
+                    Message::ApplyBondPreset,
+                )
+                .placeholder(if implicit {
+                    "Single or aromatic"
+                } else {
+                    "Mixed bonds"
+                })
                 .text_size(12)
                 .padding(7)
                 .width(Length::Fill),
-        ]
+                panel_action(
+                    "Use single or aromatic",
+                    Message::InspectorAction(Action::ImplicitSmartsBond)
+                )
+                .width(Length::Fill),
+            ]
+        } else {
+            column![
+                text("Style").size(11).style(muted_text),
+                crate::appearance::pick_list(BondPreset::ALL, preset, Message::ApplyBondPreset)
+                    .placeholder("Mixed bond styles")
+                    .text_size(12)
+                    .padding(7)
+                    .width(Length::Fill),
+            ]
+        }
         .spacing(7);
         if bonds.iter().any(|b| [2, 7].contains(&b.order)) {
             let position = bonds

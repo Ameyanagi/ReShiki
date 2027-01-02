@@ -124,6 +124,62 @@
       }
     ]
   },
+  "e3nn-core@0.1.0": {
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/mizukami-group/e3nn-core-rs",
+    "revision": "4ce6ae45a1940477d6322de6da7958e8b207897e",
+    "authors": [],
+    "files": [
+      {
+        "path": "texts/e3nn-core-THIRD_PARTY_NOTICES-a6ecef90bf15.txt",
+        "sha256": "a6ecef90bf159c6cff80e7084568a14ac9032bd6b6976a848619395b4284b278",
+        "source": "https://raw.githubusercontent.com/mizukami-group/e3nn-core-rs/4ce6ae45a1940477d6322de6da7958e8b207897e/crates/e3nn-core/THIRD_PARTY_NOTICES.md"
+      }
+    ]
+  },
+  "llmlip@0.0.0": {
+    "license": "(MIT OR Apache-2.0) AND Apache-2.0 AND BSD-3-Clause AND Zlib",
+    "repository": "https://github.com/mizukami-group/llmlip.rs",
+    "revision": "1929f8ab256257331092467f6bf90ebf1e22ba75",
+    "authors": [],
+    "files": [
+      {
+        "path": "texts/llmlip-LICENSE-MIT-ddec275b2a70.txt",
+        "sha256": "ddec275b2a70552f4526407678105c47ab4018ebcb71e580103621dd34e1dc49",
+        "source": "https://raw.githubusercontent.com/mizukami-group/llmlip.rs/1929f8ab256257331092467f6bf90ebf1e22ba75/LICENSE-MIT"
+      },
+      {
+        "path": "texts/llmlip-LICENSE-APACHE-59f0dc949221.txt",
+        "sha256": "59f0dc949221c06b9ccb93529b8babd142dd0cc094d3df7ae56599bffa3e85ab",
+        "source": "https://raw.githubusercontent.com/mizukami-group/llmlip.rs/1929f8ab256257331092467f6bf90ebf1e22ba75/LICENSE-APACHE"
+      },
+      {
+        "path": "texts/llmlip-NOTICE-ab0707498a50.txt",
+        "sha256": "ab0707498a50a9e4df1aaea2fa3b89049b0fb75162d3fae99086b3d2026c3ac7",
+        "source": "https://raw.githubusercontent.com/mizukami-group/llmlip.rs/1929f8ab256257331092467f6bf90ebf1e22ba75/NOTICE"
+      },
+      {
+        "path": "texts/llmlip-LICENSE-THIRD-PARTY-675f80ec9676.txt",
+        "sha256": "675f80ec9676ad8bb15d724344661f6f47ae0de016365d9729e93b19a14b6bef",
+        "source": "https://raw.githubusercontent.com/mizukami-group/llmlip.rs/1929f8ab256257331092467f6bf90ebf1e22ba75/LICENSE-THIRD-PARTY"
+      },
+      {
+        "path": "texts/llmlip-cephes-2f0b57cc9913.txt",
+        "sha256": "2f0b57cc9913ca7285771b358d04c890586561b990557e985de2fb7f98b82d39",
+        "source": "https://raw.githubusercontent.com/mizukami-group/llmlip.rs/1929f8ab256257331092467f6bf90ebf1e22ba75/licenses/reference/cephes.txt"
+      },
+      {
+        "path": "texts/llmlip-sse-mathfun-125287ea17c0.txt",
+        "sha256": "125287ea17c0f6450f31f67ae1fa2bc1059a3259b1ec3298268f93bff9d7a8d8",
+        "source": "https://raw.githubusercontent.com/mizukami-group/llmlip.rs/1929f8ab256257331092467f6bf90ebf1e22ba75/licenses/reference/sse-mathfun.txt"
+      },
+      {
+        "path": "texts/llmlip-THIRD_PARTY_LICENSES-6d03de82dc83.txt",
+        "sha256": "6d03de82dc830e54ab93d0968a2da80e1920f26ef6861a7589eb2c9f0d39ea69",
+        "source": "https://raw.githubusercontent.com/mizukami-group/llmlip.rs/1929f8ab256257331092467f6bf90ebf1e22ba75/THIRD_PARTY_LICENSES.md"
+      }
+    ]
+  },
   "malloc_buf@0.0.6": {
     "license": "MIT",
     "repository": "https://github.com/SSheldon/malloc_buf",
@@ -1474,6 +1530,19 @@
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
     "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
+  },
+  "pulp-wasm-simd-flag@0.1.1": {
+    "license": "MIT",
+    "repository": "https://github.com/sarah-quinones/pulp/",
+    "revision": "5eb07fd7b68edf0a5e19f71737d315f72a510295",
+    "authors": ["sarah quiñones <sarah@veganb.tw>"],
+    "files": [
+      {
+        "path": "texts/pulp-LICENSE-d64f878c89bd.txt",
+        "sha256": "d64f878c89bd5f1e5ada7e4aad57690b122727cf5229b7b87ea1980c188da1d9",
+        "source": "https://raw.githubusercontent.com/sarah-quinones/pulp/5eb07fd7b68edf0a5e19f71737d315f72a510295/pulp/LICENSE"
+      }
+    ]
   },
   "rmcp@3.5.1": {
     "license": "Apache-2.0",

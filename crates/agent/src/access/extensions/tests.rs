@@ -55,14 +55,14 @@ fn read_and_write_derive_from_the_table() {
         *READ,
         [
             "rsk", "reshiki", "moruno", "mol", "rxn", "rsmi", "cdxml", "cdx", "cds", "smi",
-            "smiles", "inchi"
+            "smiles", "smarts", "inchi"
         ]
     );
     assert_eq!(
         *WRITE,
         [
-            "rsk", "mol", "rxn", "rsmi", "cdxml", "cdx", "smi", "smiles", "inchi", "svg", "pdf",
-            "png"
+            "rsk", "mol", "rxn", "rsmi", "cdxml", "cdx", "smi", "smiles", "smarts", "inchi", "svg",
+            "pdf", "png"
         ]
     );
 }

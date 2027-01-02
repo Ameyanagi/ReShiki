@@ -87,7 +87,7 @@ Import a structure or name. Returns a new handle, revision and analysis.
 
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `format` | `string` | true | false | enum: `["auto","smiles","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | rsmi is reaction SMILES; cdx takes the binary file as base64 text; reshiki (also rsk) takes a native ReShiki drawing's JSON; name takes a chemical name such as caffeine or 2-methylpropan-1-ol, parsed offline; auto tells SMILES, MOL, RXN, reaction SMILES, InChI and CDXML apart and never reads text as a name. |
+| `format` | `string` | true | false | enum: `["auto","smiles","smarts","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | Use smarts for queries, rsmi for reaction SMILES, cdx for base64, reshiki or rsk for drawing JSON and name for offline chemical names. auto detects SMILES, MOL, RXN, reaction SMILES, InChI and CDXML. |
 | `text` | `string` | true | false |  | At most max_text_bytes, or max_cdx_base64 for cdx; info reports both. |
 
 Result `value`: `{document, revision, counts, analysis}`. The new session document's handle and revision; counts is {atoms, bonds, arrows, annotations, graphics}. analysis is {smiles, formula, display_formula, mass, exact_mass, logp, tpsa, donors, acceptors, rings, unpaired_electrons, inchi, inchikey}, or null when the engine returned none. mass, exact_mass, logp and tpsa are rounded to 9 decimal places to remove floating-point noise. The engine's warnings become the warnings.
@@ -193,7 +193,7 @@ Export inline with a receipt. PNG dpi adjusts to export_png_pixels.
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |  |
-| `format` | `string` | true | false | enum: `["svg","pdf","png","cdxml","cdx","mol","rxn","smiles","rsmi","inchi"]` |  |
+| `format` | `string` | true | false | enum: `["svg","pdf","png","cdxml","cdx","mol","rxn","smiles","smarts","rsmi","inchi"]` |  |
 | `pages` | `null or boolean` | true | true |  | true exports every publication page as one PDF; it needs format pdf and a drawing with publication pages. null or false otherwise. |
 | `svg_text` | `null or string` | true | true | enum: `["outline","live"]` | outline (the default, also null) turns SVG text into paths for the same appearance in every viewer; live keeps text elements. Other formats ignore it. |
 
@@ -214,8 +214,8 @@ Open a structure or .rsk up to max_text_bytes in a new document.
 
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `format` | `string` | true | false | enum: `["auto","smiles","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | auto follows the extension (.rsk, .reshiki and .moruno drawings; .mol, .rxn, .rsmi, .cdxml, .cdx, .smi, .smiles and .inchi structures); any other format must be the extension's own. name is not a file format. |
-| `path` | `string` | true | false | maxLength: `4096` | An absolute path inside a folder the user granted for reading when the server started; info lists the granted folders and the extensions files open from. |
+| `format` | `string` | true | false | enum: `["auto","smiles","smarts","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | auto follows the extension (.rsk, .reshiki and .moruno drawings; .mol, .rxn, .rsmi, .cdxml, .cdx, .smi, .smiles, .smarts and .inchi structures); any other format must be the extension's own. name is not a file format. |
+| `path` | `string` | true | false | maxLength: `4096` | Absolute path in a granted read folder. See info for folders and extensions. |
 
 Result `value`: `{document, revision, counts, analysis, source}`. import's value plus source: {path, bytes}, the requested path and the opened file's size. counts is {atoms, bonds, arrows, annotations, graphics}; analysis is {smiles, formula, display_formula, mass, exact_mass, logp, tpsa, donors, acceptors, rings, unpaired_electrons, inchi, inchikey}, or null when the engine returned none. mass, exact_mass, logp and tpsa are rounded to 9 decimal places to remove floating-point noise. The engine's warnings become the warnings.
 
@@ -235,7 +235,7 @@ Save a .rsk or export up to max_output_bytes.
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |  |
-| `format` | `null or string` | true | true | enum: `["reshiki","rsk","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","rsmi","inchi"]` | null follows the extension; any other format must be the extension's own. |
+| `format` | `null or string` | true | true | enum: `["reshiki","rsk","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","smarts","rsmi","inchi"]` | null follows the extension; any other format must be the extension's own. |
 | `overwrite` | `boolean` | true | false |  | An existing file is kept unless this is true, which replaces it. |
 | `pages` | `null or boolean` | true | true |  | true saves every publication page as one PDF; null or false otherwise. |
 | `path` | `string` | true | false | maxLength: `4096` | An absolute path inside a folder the user granted for writing when the server started; info lists the granted folders and the extensions files save to. The parent folder must exist; folders are never created. |
@@ -332,7 +332,7 @@ Convert text to a file or preview without keeping a document.
 | `max_width` | `null or integer` | true | true | minimum: `1`; maximum: `8192` | The preview's width limit in pixels; null for 1600. Only preview uses it. |
 | `pages` | `null or boolean` | true | true |  | true exports every publication page as one PDF; it needs to pdf. null or false otherwise. |
 | `svg_text` | `null or string` | true | true | enum: `["outline","live"]` | outline (the default, also null) turns SVG text into paths for the same appearance in every viewer; live keeps text elements. Other formats ignore it. |
-| `to` | `string` | true | false | enum: `["preview","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","rsmi","inchi"]` | preview is the editor's PNG preview on white; every other value is an export format. |
+| `to` | `string` | true | false | enum: `["preview","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","smarts","rsmi","inchi"]` | preview is the editor's PNG preview on white; every other value is an export format. |
 
 Result `value`: `{receipt, width, height, analysis}`. receipt is {format, byte_len, detail}, as export's; a preview's format is png. width and height are the preview's pixel dimensions, or null for a file. analysis is import's, or null. The preview is attached as an image with MIME type image/png; a file as drawing.{format} with the format's MIME type. Either is at most max_output_bytes. The import's warnings come first, then the export's. No session document is created.
 

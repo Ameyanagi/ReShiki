@@ -383,6 +383,9 @@ pub enum Action {
     SetFmaxInput(String),
     SetStepsInput(String),
     SetTempInput(String),
+    UseHeatCoolExample,
+    SetMdScheduleInput(String),
+    SetMdTimestepInput(String),
     SetWorkerCmd(String),
     TestMlipWorker,
     CopyWorkerCmd,
@@ -416,6 +419,8 @@ pub enum Action {
     OrbitalFinished(TabId, u64, Result<Arc<orbital::Preview>, String>),
     RunLocalPreview,
     CancelCompute,
+    #[cfg(not(target_arch = "wasm32"))]
+    MdProgress(TabId, u64, u64, jobs::MdProgress),
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
     ApplyQcTemplate(reshiki::qc_input::Template),
@@ -804,6 +809,9 @@ pub(super) struct Studio {
     compute_result: Option<ComputeResult>,
     result_history: OnceCell<Arc<ComputeResult>>,
     preview_structure: OnceCell<Structure>,
+    md_structure: OnceCell<Structure>,
+    md_progress: Option<jobs::MdProgress>,
+    running_engine: String,
     displaced_structure: OnceCell<Structure>,
     show_working: bool,
     // Preview caches key on active_frame separately. Navigation leaves the result intact.
@@ -1270,6 +1278,9 @@ impl Studio {
             compute_result: None,
             result_history: OnceCell::new(),
             preview_structure: OnceCell::new(),
+            md_structure: OnceCell::new(),
+            md_progress: None,
+            running_engine: String::new(),
             displaced_structure: OnceCell::new(),
             show_working: false,
             compute_result_rev: 0,
@@ -1647,6 +1658,7 @@ impl Studio {
 
     fn cancel_compute_if_running(&mut self, reason: &str) {
         if self.compute_job.cancel() {
+            self.clear_md_preview();
             self.compute_is_scan = false;
             self.compute_running_task = None;
             if self.compute_is_worker {
@@ -1693,7 +1705,24 @@ impl Studio {
         self.page == InspectorPage::Compute && (self.mode_animating || self.mode_phase != 0.)
     }
 
+    fn live_md(&self) -> Option<&jobs::MdProgress> {
+        self.md_progress
+            .as_ref()
+            .filter(|_| self.page == InspectorPage::Compute)
+    }
+
+    fn clear_md_preview(&mut self) {
+        self.md_structure.take();
+        if self.md_progress.take().is_some() && self.page == InspectorPage::Compute {
+            self.bump_compute_rev();
+            self.sync_selection_inputs();
+        }
+    }
+
     fn previewing(&self) -> bool {
+        if self.live_md().is_some() {
+            return true;
+        }
         self.page == InspectorPage::Compute
             && !self.show_working
             && self.compute_result.as_ref().is_some_and(|result| {
@@ -1714,6 +1743,9 @@ impl Studio {
     }
 
     pub(super) fn preview_edit_block(&self) -> Option<&'static str> {
+        if self.live_md().is_some() {
+            return Some("Cancel MD before editing the live preview.");
+        }
         if self.minimum_pose().is_some() {
             return Some("Switch to Current geometry or hide the 3D cone before editing.");
         }
@@ -1769,6 +1801,14 @@ impl Studio {
     }
 
     fn equilibrium_structure(&self) -> &Structure {
+        if let Some(md) = self.live_md() {
+            return self.md_structure.get_or_init(|| {
+                let mut preview = self.structure.clone();
+                preview.apply_frame(&md.coords, self.structure.cell);
+                preview.space_group = None;
+                preview
+            });
+        }
         if self.page == InspectorPage::Compute
             && !self.show_working
             && let Some(preview) = self.trajectory_structure()
@@ -1780,7 +1820,11 @@ impl Studio {
     }
 
     fn mode_displacement(&self) -> Option<(&[[f64; 3]], f64)> {
-        if self.page != InspectorPage::Compute || self.show_working || self.mode_phase == 0.0 {
+        if self.live_md().is_some()
+            || self.page != InspectorPage::Compute
+            || self.show_working
+            || self.mode_phase == 0.0
+        {
             return None;
         }
         let mode = self.compute_result.as_ref()?.modes.get(self.active_mode)?;
@@ -3328,6 +3372,22 @@ impl App {
                 }
                 Task::none()
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::MdProgress(tab, job_id, source_geom_id, progress) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab)
+                    && studio.compute_job.running()
+                    && studio.compute_job.id == job_id
+                    && studio.geometry_state_id == source_geom_id
+                {
+                    studio.md_progress = Some(progress);
+                    studio.md_structure.take();
+                    if studio.live_md().is_some() {
+                        studio.bump_compute_rev();
+                        studio.sync_selection_inputs();
+                    }
+                }
+                Task::none()
+            }
             Action::CancelCompute => {
                 if let Some(studio) = &mut self.tab.studio3d
                     && studio.compute_job.running()
@@ -3337,6 +3397,10 @@ impl App {
                         "Relaxed scan canceled"
                     } else if was_worker {
                         "Worker run canceled"
+                    } else if studio.md_progress.is_some()
+                        || studio.compute_running_task == Some(ComputeTask::MolecularDynamics)
+                    {
+                        "MD canceled"
                     } else if studio.compute_running_task == Some(ComputeTask::Frequencies) {
                         "Frequency calculation canceled"
                     } else {
@@ -3352,6 +3416,7 @@ impl App {
                     && studio.compute_job.finish(job_id)
                 {
                     studio.compute_running_task = None;
+                    studio.clear_md_preview();
                     studio.finish_compute(source_geom_id, is_worker, result);
                 }
                 Task::none()
@@ -3386,11 +3451,7 @@ impl App {
                 });
                 if should_open_new_tab {
                     let s = Structure::preset(preset);
-                    let rep = if preset.is_periodic() {
-                        [2, 2, 1]
-                    } else {
-                        [1, 1, 1]
-                    };
+                    let rep = preset.preview_repeat();
                     let studio = Studio::new(None, s, Some(preset), None, rep);
                     self.add_tab();
                     self.tab.studio3d = Some(Box::new(studio));
@@ -3528,6 +3589,9 @@ impl App {
                         | Action::SetFmaxInput(_)
                         | Action::SetStepsInput(_)
                         | Action::SetTempInput(_)
+                        | Action::UseHeatCoolExample
+                        | Action::SetMdScheduleInput(_)
+                        | Action::SetMdTimestepInput(_)
                 );
                 let opener = studio.periodic_picker_opener;
                 let picked = matches!(other, Action::PickPeriodicElement(..));
@@ -4706,11 +4770,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.begin_replacement();
             studio.structure = Structure::preset(preset);
             studio.active_preset = Some(preset);
-            studio.repeat = if preset.is_periodic() {
-                [2, 2, 1]
-            } else {
-                [1, 1, 1]
-            };
+            studio.repeat = preset.preview_repeat();
             studio.copy_opacity = if studio.structure.is_slab() {
                 0.14
             } else {
@@ -5169,6 +5229,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
             studio.compute.clear_saved_method_notices();
             studio.compute.family = fam;
+            if fam == BackendFamily::ForceField {
+                studio.compute.polymer_ff = studio.structure.cell.is_some();
+            }
         }
         Action::ToggleMlipModels => studio.mlip_models_open = !studio.mlip_models_open,
         Action::SetMlipModel(model) | Action::SetupMlipWorker(model) => {
@@ -5183,6 +5246,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetForceField(ff) => {
             studio.compute.clear_saved_method_notices();
             studio.compute.family = BackendFamily::ForceField;
+            studio.compute.polymer_ff = false;
             studio.compute.force_field = ff;
         }
         Action::SetXtbMethod(m) => {
@@ -5195,8 +5259,15 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetNativeDevice(dev) => studio.compute.native_device = dev,
         Action::SetNativeTight(tight) => studio.compute.native_tight = tight,
         Action::SetFmaxInput(v) => studio.compute.fmax_input = v,
-        Action::SetStepsInput(v) => studio.compute.steps_input = v,
+        Action::SetStepsInput(v) => studio.compute.set_step_count(v),
         Action::SetTempInput(v) => studio.compute.temp_k_input = v,
+        Action::UseHeatCoolExample => {
+            studio.compute.md_timestep_input = "0.5".into();
+            studio.compute.md_schedule_input =
+                "0:300,400:300,1000:500,1400:500,2000:300,2400:300".into();
+        }
+        Action::SetMdScheduleInput(v) => studio.compute.md_schedule_input = v,
+        Action::SetMdTimestepInput(v) => studio.compute.md_timestep_input = v,
         Action::SetWorkerCmd(v) => {
             studio.compute.worker_cmd = v;
             studio.clear_worker_status();
@@ -5352,7 +5423,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::SetOrbitalIsovalue(..)
         | Action::OrbitalFinished(..) => {}
         #[cfg(not(target_arch = "wasm32"))]
-        Action::RunScan(_) | Action::DownloadMlip(_) => {}
+        Action::RunScan(_) | Action::DownloadMlip(_) | Action::MdProgress(..) => {}
         Action::ModeTick(..)
         | Action::RunCompute
         | Action::RunLocalPreview

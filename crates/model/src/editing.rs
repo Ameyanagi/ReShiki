@@ -953,6 +953,9 @@ pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
     for uv in part.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
         uv.attachment = None;
     }
+    if part.has_smarts() {
+        doc.require_version(crate::document::SMARTS_QUERIES);
+    }
     doc.atoms.extend(part.atoms);
     doc.bonds.extend(part.bonds);
     doc.annotations.extend(part.annotations);

@@ -20,32 +20,37 @@ on macOS ([where to find it](https://reshiki.com/guide/agents/#1-find-the-reshik
 shows one command's help. The [generated reference](agent-reference.md#command-line)
 has every help text as the program prints it.
 
+For runnable xTB and MLIP examples, start with [Calculations from the command
+line](cli-calculations.md). It includes water, silicon and a mapped HCN → HNC
+reaction, with checks for convergence and transition-state verification.
+
 ## Commands
 
-| Command                           | What it does                                                      |
-| --------------------------------- | ----------------------------------------------------------------- |
-| [convert](#convert)               | Convert a structure or drawing to another file format             |
-| [render](#render)                 | Render a preview image of a structure or drawing                  |
-| [render-orbital](#render-orbital) | Render a molecular orbital surface to SVG or PNG                  |
-| [compose](#compose)               | Lay out a Proposal (JSON) and write it as a file                  |
-| [analyze](#analyze)               | Print molecular properties as one JSON line                       |
-| [reactions](#reactions)           | Export recorded steps from a native or ChemDraw drawing           |
-| [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                       |
-| [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line          |
-| [conformers](#conformers)         | Search one molecule and write ranked conformers as XYZ            |
-| [read-output](#read-output)       | Print quantum-chemistry job summaries as one JSON line            |
-| [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure             |
-| [name](#name)                     | Print the systematic name of a structure                          |
-| [calc](#calc)                     | Print an xTB calculation as one JSON line                         |
-| [ts](#ts)                         | Search for a transition state with GFN2-xTB                       |
-| [scheme](#scheme)                 | Calculate a scheme and add its energy profile to a drawing        |
-| [path-orbitals](#path-orbitals)   | Compute the orbitals along a `ts` path, as the Path tab does      |
-| [pieces](#pieces)                 | Check or render equipment piece files                             |
-| [info](#info)                     | Print versions, limits and formats as one JSON line               |
-| [tools](#tools)                   | Print the agent tool catalog as one JSON line                     |
-| [schema](#schema)                 | Print the Proposal JSON Schema                                    |
-| [skill](#skill)                   | Write an Agent Skill folder that teaches AI agents to use ReShiki |
-| [help](#help)                     | Show the help, or one command's help, as text or JSON             |
+| Command                           | What it does                                                        |
+| --------------------------------- | ------------------------------------------------------------------- |
+| [convert](#convert)               | Convert a structure or drawing to another file format               |
+| [render](#render)                 | Render a preview image of a structure or drawing                    |
+| [render-orbital](#render-orbital) | Render a molecular orbital surface to SVG or PNG                    |
+| [compose](#compose)               | Lay out a Proposal (JSON) and write it as a file                    |
+| [analyze](#analyze)               | Print molecular properties as one JSON line                         |
+| [reactions](#reactions)           | Export recorded steps from a native or ChemDraw drawing             |
+| [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                         |
+| [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line            |
+| [conformers](#conformers)         | Search one molecule and write ranked conformers as XYZ              |
+| [read-output](#read-output)       | Print quantum-chemistry job summaries as one JSON line              |
+| [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure               |
+| [name](#name)                     | Print the systematic name of a structure                            |
+| [simulate](#simulate)             | Run xTB, MLIP or polymer calculations, cell relaxation and dynamics |
+| [calc](#calc)                     | Print an xTB calculation as one JSON line                           |
+| [ts](#ts)                         | Search for a transition state with xTB or OrbMol-v2                 |
+| [scheme](#scheme)                 | Calculate a scheme and add its energy profile to a drawing          |
+| [path-orbitals](#path-orbitals)   | Compute the orbitals along a `ts` path, as the Path tab does        |
+| [pieces](#pieces)                 | Check or render equipment piece files                               |
+| [info](#info)                     | Print versions, limits and formats as one JSON line                 |
+| [tools](#tools)                   | Print the agent tool catalog as one JSON line                       |
+| [schema](#schema)                 | Print the Proposal JSON Schema                                      |
+| [skill](#skill)                   | Write an Agent Skill folder that teaches AI agents to use ReShiki   |
+| [help](#help)                     | Show the help, or one command's help, as text or JSON               |
 
 ## Rules for every command
 
@@ -85,6 +90,7 @@ The input extension picks the format, ignoring case:
 | `.rsmi`                                                                   | `rsmi`, reaction SMILES            |
 | `.cdxml`                                                                  | `cdxml`                            |
 | `.cdx`, `.cds`                                                            | `cdx`                              |
+| `.smarts`                                                                 | `smarts`, a substructure query     |
 | `.inchi`                                                                  | `inchi`                            |
 | `.cif`, `.pdb`, `.ent`, `.vasp`, `.poscar`, `.contcar`, `.xyz`, `.extxyz` | Unsupported crystal input (exit 2) |
 | Any other, or none                                                        | `smiles`                           |
@@ -108,7 +114,7 @@ also include it in single-figure PDFs.
 **Use `--no-editable-drawing` to share a figure without its source.**
 Page PDFs and pictures whose compressed drawing exceeds 2 MB omit it.
 
-`--from FORMAT` sets the format instead: `auto`, `smiles`, `mol`, `rxn`,
+`--from FORMAT` sets the format instead: `auto`, `smiles`, `smarts`, `mol`, `rxn`,
 `rsmi`, `inchi`, `cdxml`, `cdx`, `reshiki`, `rsk` or `name`. `auto` tells
 SMILES, MOL, RXN, reaction SMILES, InChI and CDXML apart. `rsk` is another
 name for `reshiki`, the one the Python and JavaScript packages use.
@@ -129,6 +135,29 @@ An input is at most 16,777,216 bytes (16 MiB), or 16,777,218 bytes for CDX.
 A ReShiki drawing with large embedded pictures can open in the app and still
 be too large here. Files are read with your own permissions: the
 [folder grants](agent-api.md#folder-grants) of the MCP server do not apply.
+
+### SMARTS queries
+
+Use `--from smarts` or a `.smarts` file for one substructure pattern. Automatic
+detection still treats ordinary line notation as SMILES.
+
+```sh
+printf '%s\n' '[#6;R](=[#8])' | reshiki --cli convert - --from smarts --to svg -o ring.svg
+reshiki --cli convert --smiles 'CC(=O)C' --to smarts
+reshiki --cli convert edited.rsk --to smarts
+```
+
+The first query matches a carbonyl whose carbon is in a ring. Change `R` to
+`!R` to match a non-ring carbon instead. You can edit the predicates in the
+[desktop or browser editor](clipboard.md#edit-a-smarts-query).
+
+The reader keeps atom expressions, including atomic numbers, Boolean and
+recursive tests, branches, ring closures and disconnected parts. Each atom
+label can contain up to 128 ASCII bytes. Omitted bonds mean single or aromatic.
+Explicit bonds can be single (`-`), double (`=`) or triple (`#`). Other bond
+predicates, stereo, names and CX annotations are unsupported. A query can be
+rendered or exported as SMARTS. Export may change branch placement and ring
+numbers. Run searches in a SMARTS matcher.
 
 ## Output
 
@@ -156,6 +185,7 @@ be too large here. Files are read with your own permissions: the
 | `.mol`            | `mol`    |
 | `.rxn`            | `rxn`    |
 | `.smi`, `.smiles` | `smiles` |
+| `.smarts`         | `smarts` |
 | `.rsmi`           | `rsmi`   |
 | `.inchi`          | `inchi`  |
 | `.rsk`            | `rsk`    |
@@ -522,7 +552,7 @@ to 9 decimal places to remove floating-point noise. This is
   },
   "versions": {
     "app": "0.19.0",
-    "document": 65,
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -613,7 +643,7 @@ lines with the long text fields cut:
   },
   "versions": {
     "app": "0.19.0",
-    "document": 65,
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -885,7 +915,7 @@ This is `name --smiles 'CC(=NN)C' --json`, shown on several lines:
   },
   "versions": {
     "app": "0.19.0",
-    "document": 65,
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -974,6 +1004,7 @@ for the builds that include it.
     "input_formats": [
       "auto",
       "smiles",
+      "smarts",
       "mol",
       "rxn",
       "rsmi",
@@ -993,6 +1024,7 @@ for the builds that include it.
       "mol",
       "rxn",
       "smiles",
+      "smarts",
       "rsmi",
       "inchi",
       "rsk"
@@ -1042,6 +1074,7 @@ for the builds that include it.
         "cdx",
         "smi",
         "smiles",
+        "smarts",
         "inchi"
       ],
       "write": [
@@ -1053,6 +1086,7 @@ for the builds that include it.
         "cdx",
         "smi",
         "smiles",
+        "smarts",
         "inchi",
         "svg",
         "pdf",
@@ -1060,10 +1094,23 @@ for the builds that include it.
       ]
     },
     "formats": {
-      "export": ["svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "rsmi", "inchi"],
+      "export": [
+        "svg",
+        "pdf",
+        "png",
+        "cdxml",
+        "cdx",
+        "mol",
+        "rxn",
+        "smiles",
+        "smarts",
+        "rsmi",
+        "inchi"
+      ],
       "import": [
         "auto",
         "smiles",
+        "smarts",
         "mol",
         "rxn",
         "rsmi",
@@ -1084,7 +1131,7 @@ for the builds that include it.
   },
   "versions": {
     "app": "0.19.0",
-    "document": 65,
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -1178,6 +1225,75 @@ several lines:
 }
 ```
 
+## simulate
+
+```text
+reshiki --cli simulate FILE.xyz --model MODEL
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
+    [--steps N] [--convergence normal|tight]
+    [--temperature K|--temperature-schedule STEP:K,...]
+    [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]
+```
+
+Read the first XYZ or extended XYZ frame in ångströms. Choose an installed ML
+potential, Polymer FF or an xTB method. For starting coordinates and complete commands, see
+[molecular optimization](cli-calculations.md#optimize-with-orbmol),
+[cell relaxation](cli-calculations.md#relax-a-periodic-cell) and
+[molecular dynamics](cli-calculations.md#run-molecular-dynamics).
+
+| Option                              | Command  | Meaning                                                                                                                         |
+| ----------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--model MODEL`                     | simulate | Required. `orbmol-v2-fp16`, `orbmol-v2`, `orb-v3-conservative-20-omat`, `mace-mp-0b3`, `polymer-ff`, `gfn2`, `gfnff` or `gxtb`. |
+| `--task TASK`                       | simulate | `energy` (default), `gradient`, `optimize`, `cell-optimize`, `frequencies` or `md`.                                             |
+| `--device DEVICE`                   | simulate | `auto` (default), `cpu` or `gpu`. GPU requires an ML potential.                                                                 |
+| `--threads N`                       | simulate | 1 to 64 CPU threads. Defaults to available CPUs, up to 8.                                                                       |
+| `--charge N`                        | simulate | Net charge, default 0.                                                                                                          |
+| `--uhf N`                           | simulate | Unpaired electrons. Defaults to the lowest spin for the electron count.                                                         |
+| `--steps N`                         | simulate | Maximum optimization steps (default 300) or MD steps (default 100). Must be positive.                                           |
+| `--convergence LEVEL`               | simulate | For `--task optimize` only. Choose `normal` (default) or `tight`.                                                               |
+| `--temperature K`                   | simulate | MD target temperature in kelvin, at least zero. Default 300.                                                                    |
+| `--temperature-schedule STEP:K,...` | simulate | Linear ramps and holds from step 0. Replaces `--temperature`. The final step sets the duration.                                 |
+| `--timestep-fs FS`                  | simulate | Positive MD time step in femtoseconds. Default 0.5 for Polymer FF, otherwise 1.                                                 |
+| `--save-every N`                    | simulate | Keep every Nth MD step plus the initial and final frames. By default the interval fits Studio's import limits.                  |
+| `--seed N`                          | simulate | Unsigned 64-bit MD random seed. Default 42.                                                                                     |
+| `--out PATH`                        | simulate | Write retained frames to a new extended XYZ file. Existing files are preserved.                                                 |
+
+For a periodic `Lattice`, use Orb-v3 OMat, [MACE Metal](mace-metal.md)
+or [Polymer FF](polymer-force-field.md). The latter two require a neutral
+periodic system with zero unpaired electrons and support only `energy`,
+`gradient` and `md`. Omit `--threads` for both. MACE uses Metal on Apple
+Silicon with four host threads. Polymer FF uses one CPU thread.
+For Orb-v3, `optimize` keeps the lattice fixed. `cell-optimize` requires a lattice and
+relaxes both the cell and the atoms. `frequencies` evaluates the supplied
+isolated geometry. `md` runs fixed-volume Langevin dynamics with friction
+0.01 fs⁻¹. Only `--task md` accepts `--temperature`, `--temperature-schedule`, `--timestep-fs`,
+`--save-every` and `--seed`.
+For `--model gfn2 --task md`, the JSON field `scf_accuracy` reports the
+accuracy multiplier of 0.01 used to reduce energy drift.
+
+For a single continuous run, pass `--temperature-schedule 0:300,200:500,400:500,600:300`.
+Use strictly increasing integer steps starting at zero and finite, nonnegative
+kelvin targets. An explicit `--steps` must equal the last step. The bath target
+changes at each integration step, independently of `--save-every`. Equal targets
+hold the bath steady. Velocities and random state carry across all stages.
+The JSON field `temperature_schedule` lists the requested step and kelvin
+pairs. Each scheduled frame records `target_temperature_k` alongside the
+measured `temperature_k`. The summary reports their final values.
+See [the polymer tutorial](cli-calculations.md#heat-and-cool-pe-pp-and-pet).
+
+The command prints one JSON line, including `model`, `backend`, `charge`, `uhf`,
+`steps`, `frames`, final potential energy `energy_ev`, `cell_ang` and
+`elapsed_seconds`. For reproducibility, record the `engine` name and version
+and, for ML potentials, `weights_sha256`.
+Gradients include `gradient_hartree_per_bohr` and `forces_ev_per_ang`.
+For either optimization, check `converged` before using `positions_ang`.
+Exit 0 can include an unconverged optimization at the step limit.
+The MD summary includes `friction_per_fs`, final `time_fs`, `temperature_k`, `kinetic_ev` and
+periodic `pressure_gpa`. The optional trajectory records step and energy,
+plus time and temperature for MD. MD writes snapshots as the job runs and
+publishes the trajectory at `--out` only on success.
+
 ## calc
 
 ```text
@@ -1228,19 +1344,22 @@ to stderr and exits 1.
 
 ```text
 reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
-    [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
     [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
 ```
 
-Searches for a transition state with GFN2-xTB (default) or g-xTB, using axtb
-conventions, in the gas phase or in implicit solvent with `--alpb` or `--gbsa`. The selected method computes the entire path, endpoint
-relaxation, saddle, Hessian, frequencies and IRC. g-xTB is closer to DFT energies;
-slower for large molecules. The command requires the `xtb` feature.
-The `calc`, `calculate` and `ts` commands are absent from discovery help and
-generated agent references in builds without xTB. Explicit invocations still
-explain that xTB is unavailable. [xTB worker reference](xtb-worker.md)
+Search for a transition state with GFN2-xTB (default), g-xTB or OrbMol-v2.
+The selected method computes the path, relaxed endpoints, saddle, Hessian,
+frequencies and IRC. See the [worked HCN example](cli-calculations.md#find-a-transition-state)
+and [worker reference](xtb-worker.md).
+
+The xTB methods require the `xtb` feature and use axtb conventions.
+Add `--alpb` or `--gbsa` for implicit solvent. OrbMol-v2 requires `mlip` or `xtb` and the
+installed full FP32 weights. OrbMol searches run in the gas phase without
+SCF options or orbital data. In an MLIP-only build, select
+`--method orbmol-v2` explicitly.
 
 Each endpoint uses the first plain XYZ frame with 2 to 682 atoms and
 coordinates in ångströms. Two files must have the same element sequence.
@@ -1258,7 +1377,8 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 
 | Option              | Command | Meaning                                                                                                                          |
 | ------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `--method METHOD`   | ts      | `gfn2` (default) or `gxtb` for the full search and verification.                                                                 |
+| `--method METHOD`   | ts      | `gfn2` (default), `gxtb` or `orbmol-v2` for the full search and verification.                                                    |
+| `--device DEVICE`   | ts      | OrbMol-v2 only. Select `auto` (default), `cpu` or `gpu`.                                                                         |
 | `--refine gxtb`     | ts      | Start P-RFO from a supplied TS with a g-xTB Hessian; relax endpoints and rerun frequencies and IRC with g-xTB.                   |
 | `--ts TS.xyz`       | ts      | TS geometry for `--refine gxtb`, with the usual endpoint files or one endpoint and bond changes.                                 |
 | `--from DIR`        | ts      | Read `reactant.xyz`, `product.xyz`, `ts.xyz` and a verified GFN2-xTB `report.json` from a previous output directory.             |
@@ -1274,9 +1394,9 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 | `--max-iter N`      | ts      | Initial SCF iteration limit, a positive 32-bit unsigned integer. Defaults to the selected method's limit.                        |
 | `--scf-retry K[:N]` | ts      | Replace automatic retries. Repeat in the desired order. The optional limit inherits the initial limit when omitted.              |
 | `--images N`        | ts      | Use 5 to 24 NEB images, including the endpoints. Defaults to 15.                                                                 |
-| `--workers N`       | ts      | Use 1 to 8 single-threaded xTB sessions. Defaults to the smallest of 4, available CPUs and interior images.                      |
+| `--workers N`       | ts      | Use 1 to 8 workers. Defaults to 1 for OrbMol or the smallest of 4, available CPUs and interior images for xTB.                   |
 | `--remap-hydrogens` | ts      | Map heavy atoms by order and assign hydrogens by least motion. Print changed nearest heavy atoms on stderr.                      |
-| `--keep-endpoints`  | ts      | Skip GFN2 endpoint relaxation. A missing endpoint is still constructed. Incompatible with g-xTB and refinement.                  |
+| `--keep-endpoints`  | ts      | Skip endpoint relaxation. A missing endpoint is still constructed. Incompatible with g-xTB and refinement.                       |
 | `--out-dir DIR`     | ts      | Write the endpoints, available paths and `report.json`, plus `ts.xyz` and `ts.hess` if verified or `candidate.xyz` if available. |
 | `--json FILE`       | ts      | Write the machine-readable report to a new file.                                                                                 |
 
@@ -1422,7 +1542,7 @@ directory and its structure, path, and Hessian files. `--json DIR/report.json` m
 the automatic report itself; it is written once.
 
 <a id="irc-path-json"></a>
-When IRC ran, `--out-dir` also writes `irc-path.json`, the input of
+When an xTB search traces the IRC, `--out-dir` also writes `irc-path.json`, the input of
 [path-orbitals](#path-orbitals). It is one JSON object, `schema_version` 1:
 
 | Key                     | Meaning                                                                                                                                                                                                           |
@@ -1439,9 +1559,12 @@ The path is built by the same code as the app's, so `path-orbitals` gives the
 app's numbers. `irc.xyz` rounds coordinates and has no arc lengths, so it
 cannot stand in for it.
 
+The HCN examples use the [tutorial's H, C, N atom order](cli-calculations.md#find-a-transition-state).
+
 ```sh
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
-reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
+reshiki --cli ts --reactant hcn.xyz --form 1-3 --break 1-2 --json ts.json
+reshiki --cli ts --method orbmol-v2 --reactant hcn.xyz --product hnc.xyz --out-dir orbmol
 reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz --out-dir gxtb
 reshiki --cli ts --refine gxtb --from results --out-dir refined
 reshiki --cli ts --refine gxtb --ts TS.xyz --reactant hcn.xyz --product hnc.xyz --out-dir refined
@@ -1455,7 +1578,7 @@ reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
     [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
 ```
 
-Drawing mode runs one arrow using the desktop Calculate card's defaults. The
+Drawing mode requires xTB and runs one arrow using the desktop Calculate card's defaults. The
 arrow must be forward, equilibrium or bent and have a valid reaction preview.
 Omit `--arrow` when exactly one reaction step qualifies. Otherwise the command lists
 the arrows with their stable IDs and reaction previews. Resting-state schemes
@@ -1702,7 +1825,8 @@ Prints the overview, or one command's help. `--help` and `-h` work in place of
 
 Standard output carries only the result: a file, a text report, one JSON line,
 or one receipt line with `--receipt`. With `-o OUTPUT` and no `--receipt` it
-stays empty, except for `render-orbital`, which prints the orbital details.
+usually stays empty. `render-orbital` prints the orbital details.
+`conformers` and `ts --rsk` print text summaries.
 Every JSON line has `"experimental": true` and an `api` object with
 `operation_api` and `stability`, except the raw schema from `schema proposal`,
 the worker calculation result from `calc` and the orbital details from

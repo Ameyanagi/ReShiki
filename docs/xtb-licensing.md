@@ -8,11 +8,11 @@
 ReShiki can run xTB calculations (GFN2-xTB first) with **axtb**, a Rust
 implementation of the xTB methods licensed under the GNU Lesser General Public
 License, version 3 or later (LGPL-3.0-or-later). ReShiki uses its own fork,
-<https://github.com/Ameyanagi/axtb>, branch `reshiki`. This page records how the
+<https://github.com/Ameyanagi/axtb>, branch `reshiki-accelerate`. This page records how the
 optional LGPL component is built, shipped and audited. The worker protocol is
 documented in `docs/xtb-worker.md`, which arrives with the worker. The fork's
 numerical validation on macOS and Linux is in its
-[validation report](https://github.com/Ameyanagi/axtb/blob/reshiki/docs/reshiki/validation.md).
+[validation report](https://github.com/Ameyanagi/axtb/blob/reshiki-accelerate/docs/reshiki/validation.md).
 g-xTB is on: the fork's `gxtb` feature is on by default and ReShiki keeps it.
 
 ## Which builds contain axtb

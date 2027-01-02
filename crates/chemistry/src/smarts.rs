@@ -1,4 +1,4 @@
-//! Bounded SMARTS syntax validation for imported substance-group queries.
+//! Bounded SMARTS syntax validation and editable query graphs.
 //! Grammar adapted from RDKit smarts.ll/smarts.yy and SmilesParseOps.cpp.
 //! Copyright (C) 2001-2025 Greg Landrum, Rational Discovery LLC and contributors.
 //! BSD-3-Clause; see licenses/rdkit/LICENSE and NOTICE.
@@ -29,19 +29,91 @@ impl From<cx::Error> for Error {
 /// Return the number of top-level query atoms. The empty string has zero atoms.
 /// Invalid queries return `Syntax`; resource bounds never become valid queries.
 pub fn validate(text: &str) -> Result<usize> {
-    parse(text).map(|(count, _)| count)
+    parse(text, None).map(|(count, _)| count)
 }
 
 /// Identify an exact, positive atomic-number predicate on one query atom.
 /// This does not simplify other predicates or perform substructure matching.
 pub fn atomic_number_query(text: &str) -> Result<Option<u32>> {
-    parse(text).map(|(count, query)| match (count, query) {
+    parse(text, None).map(|(count, query)| match (count, query) {
         (1, Query::Number(n, false)) => Some(n),
         _ => None,
     })
 }
 
-fn parse(text: &str) -> Result<(usize, Query)> {
+/// Exact top-level predicates in input order. A recursive atom expression
+/// stays inside its enclosing atom and contributes no extra drawing nodes.
+#[derive(Debug, Default)]
+pub struct Drawing<'a> {
+    pub atoms: Vec<&'a str>,
+    pub bonds: Vec<DrawingBond<'a>>,
+}
+
+#[derive(Debug)]
+pub struct DrawingBond<'a> {
+    pub a: usize,
+    pub b: usize,
+    /// An omitted SMARTS bond means single *or* aromatic, distinct from "-".
+    pub token: &'a str,
+}
+
+/// A bond drawn with a definite order always uses an explicit predicate.
+pub fn explicit_bond(order: u8) -> Option<&'static str> {
+    match order {
+        1 => Some("-"),
+        2 => Some("="),
+        3 => Some("#"),
+        _ => None,
+    }
+}
+
+pub fn drawing_bond_order(token: &str) -> Option<u8> {
+    match token {
+        "" | "-" => Some(1),
+        "=" => Some(2),
+        "#" => Some(3),
+        _ => None,
+    }
+}
+
+/// Read exactly one query, without the names and CX suffixes accepted by
+/// substance-group validation. Stereo would need rewriting after graph edits.
+pub fn drawing(text: &str) -> std::result::Result<Drawing<'_>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Enter a SMARTS query".into());
+    }
+    if !text.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Expected one SMARTS query without names, spaces or CX annotations".into());
+    }
+    let mut drawing = Drawing::default();
+    parse(text, Some(&mut drawing)).map_err(|e| e.to_string())?;
+    for (i, token) in drawing.atoms.iter().enumerate() {
+        if token.len() > 128 {
+            return Err(format!(
+                "SMARTS atom {} exceeds the 128-byte label limit",
+                i + 1
+            ));
+        }
+        if token.contains(['@', '/', '\\']) {
+            return Err(format!(
+                "Unsupported stereochemistry or @ predicate in SMARTS atom {}",
+                i + 1
+            ));
+        }
+    }
+    for bond in &drawing.bonds {
+        if drawing_bond_order(bond.token).is_none() {
+            return Err(format!(
+                "Unsupported SMARTS bond '{}'. Use an omitted bond, -, = or #",
+                bond.token
+            ));
+        }
+    }
+    Ok(drawing)
+}
+
+fn parse<'a>(text: &'a str, drawing: Option<&mut Drawing<'a>>) -> Result<(usize, Query)> {
     if text.len() > 1024 * 1024 {
         return Err(Error::Limit);
     }
@@ -77,7 +149,7 @@ fn parse(text: &str) -> Result<(usize, Query)> {
         topology: Topology::default(),
         single_query: Query::Other,
     };
-    let count = parser.molecule(0)?;
+    let count = parser.molecule(0, drawing)?;
     if !matches!(parser.peek(), None | Some(b'\n')) {
         return Err(parser.invalid());
     }
@@ -181,7 +253,12 @@ struct Parser<'a> {
     single_query: Query,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn token(&self, start: usize) -> Result<&'a str> {
+        std::str::from_utf8(self.bytes.get(start..self.pos).ok_or(Error::Limit)?)
+            .map_err(|_| self.invalid())
+    }
+
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
@@ -311,7 +388,7 @@ impl Parser<'_> {
     fn point_value(&mut self, depth: usize) -> Result<Chirality> {
         if self.starts(b"$(") {
             self.pos += 2;
-            self.molecule(depth + 1)?;
+            self.molecule(depth + 1, None)?;
             self.require(b')')?;
             if self.eat(b'_') && self.number()? == 0 {
                 return Err(self.invalid());
@@ -548,11 +625,15 @@ impl Parser<'_> {
             Ok(u32::from(b - b'0'))
         }
     }
-    fn molecule(&mut self, depth: usize) -> Result<usize> {
+    fn molecule(&mut self, depth: usize, mut drawing: Option<&mut Drawing<'a>>) -> Result<usize> {
         if depth > 64 {
             return Err(Error::Limit);
         }
+        let start = self.pos;
         let first = self.atom(depth)?;
+        if let Some(graph) = &mut drawing {
+            graph.atoms.push(self.token(start)?);
+        }
         let mut chirality_valid = first.valid();
         self.atoms += 1;
         if self.atoms > 100_000 {
@@ -560,7 +641,7 @@ impl Parser<'_> {
         }
         let (mut count, mut current) = (1, 0);
         let mut branches = Vec::new();
-        let mut rings = HashMap::new();
+        let mut rings = HashMap::<u32, (usize, &str)>::new();
         let mut bonds = HashSet::new();
         let mut ordinary = Vec::new();
         let mut closures = Vec::new();
@@ -578,27 +659,34 @@ impl Parser<'_> {
             }
             let mut connected = true;
             let mut require_atom = false;
-            let mut specified = false;
             if self.eat(b'(') {
                 branches.push(current);
                 require_atom = true;
-                if self.bond_start() {
-                    specified = true;
-                    self.bond()?;
-                }
             } else if self.eat(b'.') {
                 connected = false;
                 require_atom = true;
-            } else if self.bond_start() {
-                specified = true;
+            }
+            let start = self.pos;
+            if connected && self.bond_start() {
                 self.bond()?;
             }
+            let token = self.token(start)?;
             if !require_atom && self.peek().is_some_and(|b| b.is_ascii_digit() || b == b'%') {
                 let ring = self.ring()?;
-                if let Some(other) = rings.remove(&ring) {
+                if let Some((other, opening)) = rings.remove(&ring) {
                     let edge = (current.min(other), current.max(other));
                     if current == other || !bonds.insert(edge) {
                         return Err(self.invalid());
+                    }
+                    if let Some(graph) = &mut drawing {
+                        if !opening.is_empty() && !token.is_empty() && opening != token {
+                            return Err(self.invalid());
+                        }
+                        graph.bonds.push(DrawingBond {
+                            a: other,
+                            b: current,
+                            token: if token.is_empty() { opening } else { token },
+                        });
                     }
                     if depth == 0 {
                         closures.push((
@@ -612,14 +700,25 @@ impl Parser<'_> {
                     }
                     self.bond_index += 1;
                 } else {
-                    rings.insert(ring, current);
-                    if specified {
+                    rings.insert(ring, (current, token));
+                    if !token.is_empty() {
                         self.bond_index += 1;
                     }
                 }
                 continue;
             }
+            let start = self.pos;
             let atom = self.atom(depth)?;
+            if let Some(graph) = &mut drawing {
+                graph.atoms.push(self.token(start)?);
+                if connected {
+                    graph.bonds.push(DrawingBond {
+                        a: current,
+                        b: count,
+                        token,
+                    });
+                }
+            }
             chirality_valid &= atom.valid();
             if connected {
                 bonds.insert((current.min(count), current.max(count)));

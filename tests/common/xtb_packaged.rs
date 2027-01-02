@@ -139,4 +139,57 @@ pub fn check_relocated_app(source: &Path) {
             .len(),
         3
     );
+
+    // Exercise the CLI tutorial's trajectory contract without a model download.
+    let path = folder.path().join("water trajectory.extxyz");
+    let child = Command::new(&app)
+        .args(["--cli", "simulate"])
+        .arg(&xyz)
+        .args([
+            "--model",
+            "gfn2",
+            "--task",
+            "md",
+            "--threads",
+            "1",
+            "--steps",
+            "10",
+            "--save-every",
+            "3",
+            "--timestep-fs",
+            "0.5",
+            "--out",
+        ])
+        .arg(&path)
+        .current_dir(folder.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = process_output::wait_with_watchdog(child, Duration::from_secs(120));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["frames"], 5);
+    assert_eq!(summary["time_fs"], 5.0);
+    assert_eq!(summary["engine"]["name"], "axtb");
+    let trajectory = std::fs::read_to_string(path).unwrap();
+    let steps: Vec<usize> = trajectory
+        .lines()
+        .skip(1)
+        .step_by(5)
+        .map(|line| {
+            assert!(line.contains(" temperature_k=") && line.contains(" time_fs="));
+            line.split_whitespace()
+                .find_map(|field| field.strip_prefix("step="))
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(steps, [0, 3, 6, 9, 10]);
 }

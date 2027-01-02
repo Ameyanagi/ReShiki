@@ -1,6 +1,6 @@
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
-    [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
     [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
@@ -10,6 +10,8 @@ phase or in implicit solvent (--alpb or --gbsa). Both models accept
 water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
 g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
+For --method orbmol-v2 install the full FP32 weights. Requires mlip or xtb.
+OrbMol uses no solvent or SCF settings and does not produce orbital data.
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
 Each structure must have 2 to 682 atoms. With two files, atom order
 defines the map. --remap-hydrogens requires two files and keeps heavy atoms
@@ -21,7 +23,8 @@ with at least 1000 iterations. --scf-retry replaces these settings.
 Unverified g-xTB candidates never report a barrier. Output files must be new.
 
 Options:
-  --method METHOD              Use GFN2-xTB (default) or g-xTB for the entire search and verification.
+  --method METHOD              Use GFN2-xTB (default), g-xTB or OrbMol-v2 FP32 for the entire search and verification.
+  --device DEVICE              OrbMol-v2 only. Select auto (default), cpu or gpu.
   --refine gxtb                Refine a TS with a g-xTB Hessian, saddle search, relaxed endpoints and IRC.
   --ts TS.xyz                  Start --refine from this TS and the usual endpoint or bond-change inputs.
   --from DIR                   Read a verified GFN2-xTB --out-dir; without report.json, use XYZ geometry seeds only.
@@ -37,7 +40,7 @@ Options:
   --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
   --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
-  --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
+  --workers N                  Use 1 to 8 workers. OrbMol-v2 defaults to 1 model copy. xTB defaults to at most 4, available CPUs and interior images.
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
   --keep-endpoints             Skip relaxation of the search endpoints.
   --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.
@@ -49,12 +52,13 @@ and the hydrogen mapping review go to stderr.
 
 Examples:
   reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
-  reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
+  reshiki --cli ts --reactant hcn.xyz --form 1-3 --break 1-2 --json ts.json
+  reshiki --cli ts --method orbmol-v2 --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
 
-Drawing mode
+Drawing mode (requires xTB)
 
 Usage: reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
     [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]

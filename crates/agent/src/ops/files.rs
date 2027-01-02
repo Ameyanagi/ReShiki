@@ -67,7 +67,8 @@ pub const FILE_SAVE: ToolSpec = ToolSpec {
 
 /// The `format` values file_save accepts besides `null`.
 const SAVE_FORMATS: &[&str] = &[
-    "reshiki", "rsk", "svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "rsmi", "inchi",
+    "reshiki", "rsk", "svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "smarts",
+    "rsmi", "inchi",
 ];
 
 fn path_schema() -> Value {
@@ -78,8 +79,8 @@ fn open_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "path": described(path_schema(), "An absolute path inside a folder the user granted for reading when the server started; info lists the granted folders and the extensions files open from."),
-            "format": {"type": "string", "enum": IMPORT_FORMATS, "description": "auto follows the extension (.rsk, .reshiki and .moruno drawings; .mol, .rxn, .rsmi, .cdxml, .cdx, .smi, .smiles and .inchi structures); any other format must be the extension's own. name is not a file format."},
+            "path": described(path_schema(), "Absolute path in a granted read folder. See info for folders and extensions."),
+            "format": {"type": "string", "enum": IMPORT_FORMATS, "description": "auto follows the extension (.rsk, .reshiki and .moruno drawings; .mol, .rxn, .rsmi, .cdxml, .cdx, .smi, .smiles, .smarts and .inchi structures); any other format must be the extension's own. name is not a file format."},
         },
         "required": ["path", "format"],
         "additionalProperties": false,
@@ -118,7 +119,7 @@ pub(crate) struct Open {
 }
 
 /// The import formats a file can be read as.
-const OPEN_FORMATS: [import::Format; 8] = [
+const OPEN_FORMATS: [import::Format; 9] = [
     import::Format::Reshiki,
     import::Format::Mol,
     import::Format::Rxn,
@@ -127,6 +128,7 @@ const OPEN_FORMATS: [import::Format; 8] = [
     import::Format::Cdxml,
     import::Format::Cdx,
     import::Format::Smiles,
+    import::Format::Smarts,
 ];
 
 /// A `file_save` `format`, exactly [`SAVE_FORMATS`].
@@ -143,12 +145,13 @@ enum SaveFormat {
     Mol,
     Rxn,
     Smiles,
+    Smarts,
     Rsmi,
     Inchi,
 }
 
 impl SaveFormat {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Reshiki,
         Self::Svg,
         Self::Pdf,
@@ -158,6 +161,7 @@ impl SaveFormat {
         Self::Mol,
         Self::Rxn,
         Self::Smiles,
+        Self::Smarts,
         Self::Rsmi,
         Self::Inchi,
     ];
@@ -181,6 +185,7 @@ impl SaveFormat {
             Self::Mol => export::Format::Mol,
             Self::Rxn => export::Format::Rxn,
             Self::Smiles => export::Format::Smiles,
+            Self::Smarts => export::Format::Smarts,
             Self::Rsmi => export::Format::Rsmi,
             Self::Inchi => export::Format::Inchi,
         })

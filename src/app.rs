@@ -2339,6 +2339,7 @@ fn same_bond(a: &reshiki::document::Bond, b: &reshiki::document::Bond) -> bool {
         z_order,
         indicator,
         cip_label: _,
+        smarts,
         undefined_stereo: _,
         a: start,
         b: end,
@@ -2350,7 +2351,8 @@ fn same_bond(a: &reshiki::document::Bond, b: &reshiki::document::Bond) -> bool {
         secondary_display,
         color,
     } = a;
-    *distance_derived == b.distance_derived
+    *smarts == b.smarts
+        && *distance_derived == b.distance_derived
         && *highlight == b.highlight
         && *highlight_style == b.highlight_style
         && *ring_arc == b.ring_arc
@@ -2375,6 +2377,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         display,
         cip_label: _,
         steroid_label: _,
+        smarts,
         undefined_stereo: _,
         undefined_pseudoasymmetric: _,
         id,
@@ -2401,7 +2404,8 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         text_style,
         purpose,
     } = a;
-    *display == b.display
+    *smarts == b.smarts
+        && *display == b.display
         && *id == b.id
         && *element == b.element
         && *position == b.position

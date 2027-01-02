@@ -15,9 +15,11 @@ engine = ["dep:axtb-driver", "dep:reshiki-io"]
 mlip = ["dep:reshiki-mlip"]
 
 [dependencies]
-axtb-driver = { workspace = true, optional = true }
+# The fork gates the linked system framework and SCF dispatch to macOS.
+axtb-driver = { workspace = true, features = ["accelerate"], optional = true }
 reshiki-io = { path = "../io", optional = true }
-reshiki-mlip = { path = "../mlip", features = ["engine"], optional = true }
+# Keep macOS CPU inference and GPU fallbacks on Accelerate even if MLIP defaults change.
+reshiki-mlip = { path = "../mlip", features = ["engine", "accelerate"], optional = true }
 reshiki-process-heap = { path = "../process-heap" }
 reshiki-qcdata = { path = "../qcdata" }
 serde = { version = "1", features = ["derive"] }

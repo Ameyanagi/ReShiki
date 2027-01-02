@@ -90,6 +90,15 @@ impl ConvergenceChart<'_> {
             .enumerate()
             .filter_map(|(i, s)| secondary_val(s).map(|v| (i, v)))
             .collect();
+        let targets: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                s.target_temperature_k
+                    .filter(|_| has_temp_series)
+                    .map(|v| (i, v))
+            })
+            .collect();
         let has_secondary = !secondary.is_empty();
         let energies: Vec<_> = steps
             .iter()
@@ -111,6 +120,8 @@ impl ConvergenceChart<'_> {
                     Some(t) => format!("● σmax (GPa, ≤ {t:.2})"),
                     None => "● σmax (GPa)".to_owned(),
                 }
+            } else if has_temp_series && !targets.is_empty() {
+                "● T (K)  ·  thin line = target".to_owned()
             } else if has_temp_series {
                 "● T (K)".to_owned()
             } else if let Some(target) = sec_target {
@@ -165,6 +176,7 @@ impl ConvergenceChart<'_> {
 
         let sec_max = secondary
             .iter()
+            .chain(&targets)
             .map(|&(_, v)| v)
             .fold(sec_target.unwrap_or(0.05) * 2.0, f64::max)
             .max(if has_temp_series { 50.0 } else { 0.1 });
@@ -286,6 +298,7 @@ impl ConvergenceChart<'_> {
                 }
             };
             trace(&energies, &e_pt, teal, 2.0, true);
+            trace(&targets, &f_pt, muted, 1.0, false);
             trace(&secondary, &f_pt, amber, 1.7, false);
 
             // Highlight unconverged PES scan points with hollow amber-ringed dots.

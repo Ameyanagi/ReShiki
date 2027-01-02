@@ -33,21 +33,21 @@ pub(super) fn assert_keys_palette(snapshot: &Snapshot) {
         .map(|node| node.id.as_str())
         .collect::<Vec<_>>();
     controls.sort_unstable();
-    assert_eq!(
-        controls,
-        [
-            "command-palette-close",
-            "command-palette-filter-all",
-            "command-palette-filter-edit",
-            "command-palette-filter-file",
-            "command-palette-filter-insert",
-            "command-palette-filter-keys",
-            "command-palette-filter-view",
-            "help-about",
-            "help-examples",
-            "help-search",
-        ]
-    );
+    let mut expected = vec![
+        "command-palette-close",
+        "command-palette-filter-all",
+        "command-palette-filter-edit",
+        "command-palette-filter-file",
+        "command-palette-filter-insert",
+        "command-palette-filter-keys",
+        "command-palette-filter-view",
+        "help-about",
+    ];
+    if super::super::xtb::available() {
+        expected.extend(["help-example-cycloaddition", "help-example-diels-alder"]);
+    }
+    expected.extend(["help-examples", "help-search"]);
+    assert_eq!(controls, expected);
     for node in &snapshot.nodes {
         assert!(node.enabled, "{node:?}");
         if node.id.starts_with("command-palette-filter-") {
@@ -272,12 +272,14 @@ async fn changed_surfaces_expose_live_controls_and_mask_foreground_backgrounds()
             .inspector_ui
             .update(super::super::inspector::Action::ChemicalMenu(true));
         let chemicals = snapshot(&app, &mut renderer, size);
-        assert_eq!(chemicals.nodes.len(), 5);
-        assert!(
+        assert_eq!(
             chemicals
                 .nodes
                 .iter()
-                .all(|node| node.id.starts_with("chemical-format-"))
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            super::super::inspector::ChemicalFormat::ordered(app.appearance.chemdraw_format)
+                .map(|format| format!("chemical-format-{}", format.code()))
         );
         app.tab.inspector_ui.close_menu();
         app.inspector_tab = super::super::InspectorTab::Templates;

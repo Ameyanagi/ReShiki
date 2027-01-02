@@ -544,10 +544,11 @@ explains how the crates and modules fit together.
 - `src/cli/render.rs`: `reshiki --cli render`
 - `src/cli/render_orbital.rs`: Render one stored or freshly calculated orbital to SVG or PNG.
 - `src/cli/scheme.rs`: Calculate the selected scheme on a copy, preserving the drawing's saved view.
+- `src/cli/simulate.rs`: Molecular and periodic calculations through the same worker jobs as Studio.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
 - `src/cli/skill/template.rs`: SKILL.md, the only hand-written part of a generated skill
-- `src/cli/ts.rs`: Transition-state searches using the isolated xTB worker in the gas phase or with ALPB or GBSA implicit solvation.
+- `src/cli/ts.rs`: Transition-state searches using the isolated xTB or molecular MLIP worker.
 - `src/cli/ts/geometry.rs`: XYZ admission and atom mapping before a transition-state search.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
 - `src/cli/ts/solvent.rs`: XYZ searches use the drawing level's solvent names with either xTB model.
@@ -829,7 +830,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/rings.rs`: Figueras symmetric SSSR perception from RDKit FindRings.cpp (2026.03.6), with normalized traversal and legacy result ordering from 2026.09.1.
 - `crates/chemistry/src/rings/search.rs`: Iterative searches adapted from RDKit FindRings.cpp (2026.03.6).
 - `crates/chemistry/src/sanitize.rs`: Default graph sanitization order from RDKit MolOps.cpp (2026.09.1).
-- `crates/chemistry/src/smarts.rs`: Bounded SMARTS syntax validation for imported substance-group queries.
+- `crates/chemistry/src/smarts.rs`: Bounded SMARTS syntax validation and editable query graphs.
 - `crates/chemistry/src/smiles.rs`: SMILES graph construction adapted from RDKit smiles.ll/smiles.yy, SmilesParseOps.cpp and Canon.cpp (2026.03.6).
 - `crates/chemistry/src/smiles/atom.rs`
 - `crates/chemistry/src/smiles/chirality.rs`: Coordination permutation tables adapted from RDKit NontetrahedralStereo.cpp.
@@ -1078,6 +1079,8 @@ explains how the crates and modules fit together.
 - `crates/io/src/qcread/sdf.rs`: Molecular geometries from native MOL and SD records.
 - `crates/io/src/qcread/xyz.rs`: Molecular geometries from plain and extended XYZ.
 - `crates/io/src/recovery.rs`
+- `crates/io/src/smarts.rs`: Editable SMARTS.
+- `crates/io/src/structure_files.rs`: Single-structure chemical files for Save As.
 - `crates/io/src/svg_drawing.rs`: Bounded SVG import as ordinary, editable vector graphics.
 - `crates/io/src/svg_drawing/css.rs`: Remove unsupported CSS effects without changing selectors or the cascade.
 - `crates/io/src/svg_drawing/references.rs`: Disable unused use references before usvg eagerly expands definitions.
@@ -1110,6 +1113,7 @@ explains how the crates and modules fit together.
 - `crates/mlip/src/lib.rs`: Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine.
 - `crates/mlip/src/metal_backend.rs`: Native Apple Metal GNN backend for `orb-rs`.
 - `crates/mlip/src/model.rs`: High-speed, low-memory native Rust OrbMol GNS engine with
+- `crates/mlip/src/model/radial.rs`: Optional piecewise cubic Bessel basis for repeated Orb evaluations.
 - `crates/mlip/src/ops.rs`: Forward and analytical reverse-mode primitives with zero-allocation buffer reuse, fused bias + SiLU + pre-activation save, and runtime-checked vForce / Rayon dispatch.
 - `crates/mlip/src/physics.rs`: Analytical physics terms
 - `crates/mlip/src/potential.rs`: Bridge connecting `OrbModel` to ReShiki's `reshiki_optimize::Potential` trait, including batched central-difference Cartesian Hessians for `Task::Hessian` and `Task::TransitionState` (`reshiki_optimize::ts`).
@@ -1531,7 +1535,12 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/lib.rs`: Shared xTB calculations and conformer searches for desktop and Python clients.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
-- `crates/xtb-jobs/src/periodic.rs`: Native worker-backed periodic drivers on one persistent worker session
+- `crates/xtb-jobs/src/periodic.rs`: Native periodic drivers for direct and worker-backed potentials
+- `crates/xtb-jobs/src/periodic/fixed.rs`: Fixed-cell evaluators shared by single points and the MD integrator.
+- `crates/xtb-jobs/src/periodic/mace.rs`: Direct MACE-MP-0b3 inference.
+- `crates/xtb-jobs/src/periodic/polymer.rs`: Fixed-topology, explicit-H polymer MD for periodic PE, iPP and PET.
+- `crates/xtb-jobs/src/periodic/polymer/neighbors.rs`: Fractional cell bins.
+- `crates/xtb-jobs/src/periodic/polymer/parameters.rs`: Selected OPLS-AA constants and assignments for the polymer examples.
 - `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
 - `crates/xtb-jobs/src/run.rs`: A calculation job and its result, shared by the editor and worker.
 - `crates/xtb-jobs/src/run/solver.rs`: Drive one open molecule through every optimization and final evaluation.
@@ -1557,6 +1566,7 @@ explains how the crates and modules fit together.
 - `crates/xtb-worker/src/browser.rs`: One Web Worker owns one desktop protocol session.
 - `crates/xtb-worker/src/client.rs`: Persistent, synchronous supervision of one bounded xTB worker.
 - `crates/xtb-worker/src/engine.rs`: Warm-started calculations through the pinned axtb driver.
+- `crates/xtb-worker/src/engine/predict.rs`: Extrapolate a GFN2 initial guess along a molecular dynamics trajectory.
 - `crates/xtb-worker/src/lib.rs`: The xTB protocol, client and engine-backed worker.
 - `crates/xtb-worker/src/mlip_engine.rs`: Native OrbMol / Orb-v3 MLIP worker session with optional single-point xTB electronic properties (orbitals, Wiberg–Mayer bond orders, dipole, Mulliken charges) while strictly preserving MLIP energies, gradients, Hessians, and frequencies.
 - `crates/xtb-worker/src/protocol.rs`: Version 3 of the ReShiki xTB / MLIP worker wire format.

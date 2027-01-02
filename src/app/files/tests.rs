@@ -8,9 +8,23 @@ use rfd::MessageDialogResult as Answer;
 fn save_as_formats_follow_the_preferred_chemdraw_order() {
     use crate::appearance::ChemDrawFormat;
     let codes = |chemdraw| save_formats(chemdraw).map(|(format, _)| format);
-    assert_eq!(codes(ChemDrawFormat::Cdxml), ["rsk", "cdxml", "cdx", "mol"]);
-    assert_eq!(codes(ChemDrawFormat::Cdx), ["rsk", "cdx", "cdxml", "mol"]);
-    for name in ["water.CDXML", "water.cdx", "water.mol", "water.rsk"] {
+    assert_eq!(
+        codes(ChemDrawFormat::Cdxml),
+        ["rsk", "cdxml", "cdx", "mol", "mol2", "sdf", "pdb"]
+    );
+    assert_eq!(
+        codes(ChemDrawFormat::Cdx),
+        ["rsk", "cdx", "cdxml", "mol", "mol2", "sdf", "pdb"]
+    );
+    for name in [
+        "water.CDXML",
+        "water.cdx",
+        "water.mol",
+        "water.rsk",
+        "water.MOL2",
+        "water.Sdf",
+        "water.pdb",
+    ] {
         assert_eq!(
             save_as_target(std::path::Path::new(name), None),
             Ok(name.into())
@@ -21,10 +35,83 @@ fn save_as_formats_follow_the_preferred_chemdraw_order() {
         Ok("water.rsk".into())
     );
     assert!(save_as_target(std::path::Path::new("water.svg"), None).is_err());
-    assert_eq!(
-        save_as_target(std::path::Path::new("water.rsk"), Some("mol")),
-        Ok("water.mol".into())
-    );
+    for format in ["mol", "mol2", "sdf", "pdb"] {
+        assert_eq!(
+            save_as_target(std::path::Path::new("water.rsk"), Some(format)),
+            Ok(format!("water.{format}").into())
+        );
+    }
+}
+
+async fn pick_save_destination(app: &mut App, destination: PathBuf) {
+    use iced::futures::StreamExt;
+
+    let _ = app.update(Message::SaveAs);
+    let task = app.update(Message::SaveAsPicked(
+        app.tab.id,
+        app.tab.file_epoch,
+        Ok(Some(destination)),
+    ));
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+}
+
+#[tokio::test]
+async fn save_as_structure_copies_preserves_the_working_drawing() {
+    let dir = tempfile::tempdir().unwrap();
+    let drawing = dir.path().join("working.rsk");
+    let (mut app, _) = App::new();
+    app.tab.path = Some(drawing.clone());
+    let saved = app.tab.doc.clone();
+    let carbon = app.tab.doc.add_atom("C", Point::default());
+    let oxygen = app.tab.doc.add_atom("O", Point::new(35., 0.));
+    app.tab.doc.add_bond(carbon, oxygen, 1, "plain");
+    app.changed(saved.clone());
+    let edited = app.tab.doc.clone();
+    for (extension, marker) in [
+        ("MOL2", "@<TRIPOS>MOLECULE"),
+        ("sdf", "$$$$"),
+        ("PDB", "HETATM"),
+    ] {
+        let path = drawing.with_extension(extension);
+        assert!(kept_format(&path).is_none());
+        pick_save_destination(&mut app, path.clone()).await;
+        assert!(
+            !app.error && app.status.contains("Structure only"),
+            "{}",
+            app.status
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains(marker));
+        assert_eq!(app.tab.doc, edited);
+        assert_eq!(app.tab.saved, saved);
+        assert!(app.dirty() && !app.file_io.saving);
+        assert_eq!(app.drawing_save_target(false).0.as_ref(), Some(&drawing));
+    }
+    assert!(!drawing.exists());
+}
+
+#[tokio::test]
+async fn save_as_preserves_smarts_queries_and_refuses_lossy_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = App::new();
+    app.tab.doc = reshiki::smarts::read("[#6;R](=[#8])").unwrap();
+    for extension in ["mol", "cdx", "cdxml", "mol2", "sdf", "pdb"] {
+        let path = dir.path().join(format!("query.{extension}"));
+        std::fs::write(&path, b"existing file").unwrap();
+        pick_save_destination(&mut app, path.clone()).await;
+        assert!(app.error && app.status.contains("SMARTS"), "{}", app.status);
+        assert!(app.dirty() && app.tab.path.is_none() && !app.file_io.saving);
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing file");
+    }
+    let path = dir.path().join("query.rsk");
+    pick_save_destination(&mut app, path.clone()).await;
+    assert!(!app.error && !app.dirty(), "{}", app.status);
+    let opened = Document::from_native_file(&std::fs::read(path).unwrap()).unwrap();
+    assert!(opened.has_smarts());
 }
 
 const BUTANOL_ATOMS: &str = "\
@@ -1082,12 +1169,11 @@ async fn an_sd_file_opens_its_records_side_by_side_and_saves_as_a_drawing() {
     // The drawing that was in front stays in its tab.
     assert_eq!(app.tabs.background.len(), 1);
     assert_eq!(app.tabs.background[0].doc, kept);
-    // Save cannot write an SD file: the drawing is unsaved, and Save asks
-    // where to keep it as a .rsk rather than writing over the file.
+    // A structure copy cannot retain the record boundaries or data fields.
+    // Save still asks where to keep this new drawing as a .rsk.
     assert_eq!(app.tab.name(), "two.SDF");
     assert!(app.tab.path.is_none() && app.dirty());
     assert!(kept_format(std::path::Path::new("library/two.SDF")).is_none());
-    assert!(SAVE_FORMATS.iter().all(|(format, _)| *format != "sdf"));
     assert_eq!(app.drawing_save_target(false), (None, "two.rsk".into()));
 }
 

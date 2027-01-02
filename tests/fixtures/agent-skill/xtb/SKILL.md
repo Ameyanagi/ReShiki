@@ -68,8 +68,9 @@ conformers      Search for conformers and write a ranked XYZ ensemble
 read-output     Print quantum chemistry job summaries and calculated values as one JSON line
 export-input    Write a quantum-chemistry input from an XYZ structure
 name            Print the systematic name of a structure
+simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
 calc            Print an xTB calculation as one JSON line
-ts              Search for or refine a transition state with xTB
+ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
 scheme          Calculate a reaction scheme and place its energy profile in a drawing
 path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
 pieces          Check or render equipment piece files
@@ -116,7 +117,7 @@ Windows release builds have no console, so their output and error messages appea
 & '/opt/reshiki/reshiki' --cli schema proposal 2>&1 | Write-Output
 ```
 
-Without `--from`, the input file's extension picks its format; without `--to`, the extension of the `-o` file picks the output format. Input formats: auto, smiles, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name. Output formats: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi, rsk; `render` writes png or svg. Inputs are at most 16777216 bytes (16777218 for cdx). `'/opt/reshiki/reshiki' --cli help COMMAND` shows a command's options.
+Without `--from`, the input file's extension picks its format; without `--to`, the extension of the `-o` file picks the output format. Input formats: auto, smiles, smarts, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name. Output formats: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi, rsk; `render` writes png or svg. Inputs are at most 16777216 bytes (16777218 for cdx). `'/opt/reshiki/reshiki' --cli help COMMAND` shows a command's options.
 
 ## Compose, render, look, revise
 

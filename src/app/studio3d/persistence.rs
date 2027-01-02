@@ -117,6 +117,14 @@ pub(super) struct InputSetup {
     fmax: String,
     steps: String,
     temperature: String,
+    #[serde(default)]
+    md_schedule: String,
+    #[serde(default = "default_md_timestep")]
+    md_timestep: String,
+}
+
+fn default_md_timestep() -> String {
+    "1".into()
 }
 
 impl InputSetup {
@@ -127,8 +135,10 @@ impl InputSetup {
             task: compute.task,
             native_tight: compute.native_tight,
             fmax: compute.fmax_input.clone(),
-            steps: compute.steps_input.clone(),
+            steps: compute.step_count_input().into(),
             temperature: compute.temp_k_input.clone(),
+            md_schedule: compute.md_schedule_input.clone(),
+            md_timestep: compute.md_timestep_input.clone(),
         }
     }
 
@@ -139,8 +149,10 @@ impl InputSetup {
             && self.task == compute.task
             && self.native_tight == compute.native_tight
             && self.fmax == compute.fmax_input
-            && self.steps == compute.steps_input
+            && self.steps == compute.step_count_input()
             && self.temperature == compute.temp_k_input
+            && self.md_schedule == compute.md_schedule_input
+            && self.md_timestep == compute.md_timestep_input
     }
 }
 
@@ -191,8 +203,10 @@ impl StudioDocument {
             studio.compute.task = setup.task;
             studio.compute.native_tight = setup.native_tight;
             studio.compute.fmax_input = setup.fmax;
-            studio.compute.steps_input = setup.steps;
+            studio.compute.set_step_count(setup.steps);
             studio.compute.temp_k_input = setup.temperature;
+            studio.compute.md_schedule_input = setup.md_schedule;
+            studio.compute.md_timestep_input = setup.md_timestep;
         }
         studio.compute.legacy_method_unset = !has_saved_method;
         studio.mark_saved();
@@ -1524,6 +1538,59 @@ mod tests {
     use super::super::{input::InputFormat, structure::Preset};
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn md_schedule_survives_reopening_and_leaves_fixed_settings_intact() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Polyethylene),
+            None,
+            None,
+            [1; 3],
+        );
+        super::super::handle_studio_local_action(
+            &mut studio,
+            Action::SetBackendFamily(super::super::BackendFamily::ForceField),
+        );
+        studio.compute.task = ComputeTask::MolecularDynamics;
+        studio.compute.set_step_count("120".into());
+        super::super::handle_studio_local_action(&mut studio, Action::UseHeatCoolExample);
+        assert_eq!(studio.compute.max_steps(), 2400);
+        assert_eq!(studio.compute.md_timestep_fs(), Ok(0.5));
+        let json = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        let mut reopened = StudioDocument::from_json(&json).unwrap().into_studio();
+        assert!(!reopened.is_dirty());
+        assert_eq!(reopened.compute.saved_method(), SavedComputeMethod::Polymer);
+        assert_eq!(
+            reopened
+                .compute
+                .unavailability_for_structure(&reopened.structure, false),
+            None
+        );
+        assert_eq!(reopened.compute.max_steps(), 2400);
+        assert_eq!(reopened.compute.md_timestep_fs(), Ok(0.5));
+        reopened.compute.md_schedule_input.clear();
+        assert_eq!(reopened.compute.max_steps(), 120);
+        assert!(reopened.is_dirty());
+    }
+
+    #[test]
+    fn md_setup_reopens_with_its_saved_duration_and_separate_optimizer_limit() {
+        let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+        studio.compute.task = ComputeTask::MolecularDynamics;
+        studio.compute.set_step_count("10000".into());
+        let json = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        let mut reopened = StudioDocument::from_json(&json).unwrap().into_studio();
+        assert!(!reopened.is_dirty());
+        assert_eq!(reopened.compute.max_steps(), 10_000);
+        reopened.compute.task = ComputeTask::GeometryOpt;
+        assert_eq!(reopened.compute.max_steps(), 40);
+    }
+
     #[test]
     fn studio_setup_round_trips_without_worker_paths_and_reads_legacy_files() {
         let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
@@ -1865,7 +1932,7 @@ mod tests {
     #[test]
     fn exported_trajectory_keeps_cells_energy_forces_positions_and_isotopes() {
         let text = r#"1
-Lattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3:forces:R:3 energy=-13.5
+Lattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3:forces:R:3 energy=-13.5 step=5 time_fs=2.5 temperature_k=285.4 target_temperature_k=350
 13C 0.2 0.123456789 0 0 0 0.5
 1
 Lattice="5 0 0 0 5 0 0 0 5"
@@ -1879,6 +1946,10 @@ Lattice="5 0 0 0 5 0 0 0 5"
             .unwrap()
             .unwrap();
         assert_eq!(s2.atoms[0].isotope, Some(13));
+        assert_eq!(reopened[0].md_step, Some(5));
+        assert_eq!(reopened[0].time_fs, Some(2.5));
+        assert_eq!(reopened[0].temperature_k, Some(285.4));
+        assert_eq!(reopened[0].target_temperature_k, Some(350.));
         assert_eq!(reopened.len(), 2);
         for (a, b) in frames.iter().zip(reopened) {
             assert_eq!(a.coords, b.coords);
@@ -2021,6 +2092,7 @@ Lattice="5 0 0 0 5 0 0 0 5"
             SavedComputeMethod::Mlip(MlipModel::LocalDemo),
             SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp16),
             SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp32),
+            SavedComputeMethod::Mlip(MlipModel::MaceMetal),
             SavedComputeMethod::Mlip(MlipModel::OrbV3Omat),
             SavedComputeMethod::ForceField(ForceFieldKind::Mmff94s),
             SavedComputeMethod::ForceField(ForceFieldKind::Uff),

@@ -22,8 +22,8 @@ use reshiki_xtb_jobs::conformers::{
     DEFAULT_WINDOW_KCAL, Diversity, MAX_CONCURRENT_JOBS, Minimizer, Request as ConformerRequest,
 };
 use reshiki_xtb_worker::protocol::{
-    Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
-    SolventModel,
+    Conventions, Method, MlipDevice, ScfRetry, ScfSettings, SolvationState, Solvent,
+    SolventCorrection, SolventModel,
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -40,6 +40,7 @@ pub(crate) enum Command {
     Info,
     Version,
     Calc(Calc),
+    Simulate(Simulate),
     Conformers(Conformers),
     Ts(Ts),
     TsRsk(TsRsk),
@@ -83,6 +84,36 @@ pub(crate) struct PathOrbitals {
     pub(crate) view: Option<crate::path_orbitals::report::View>,
     pub(crate) light: bool,
     pub(crate) coefficients: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SimTask {
+    Energy,
+    Gradient,
+    Optimize,
+    CellOptimize,
+    Frequencies,
+    Md,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Simulate {
+    pub(crate) file: PathBuf,
+    pub(crate) task: SimTask,
+    pub(crate) model: &'static str,
+    pub(crate) method: Method,
+    pub(crate) device: MlipDevice,
+    pub(crate) charge: i32,
+    pub(crate) uhf: Option<u32>,
+    pub(crate) threads: u32,
+    pub(crate) steps: usize,
+    pub(crate) temperature: reshiki_xtb_jobs::periodic::MdTemperature,
+    pub(crate) timestep_fs: f64,
+    pub(crate) save_every: Option<usize>,
+    pub(crate) tight: bool,
+    pub(crate) seed: u64,
+    pub(crate) output: Option<PathBuf>,
 }
 
 /// `calc`: the first XYZ frame and one xTB calculation.
@@ -140,6 +171,7 @@ pub(crate) struct Conformers {
 /// `ts`: mapped XYZ endpoints, or one XYZ with directed bond changes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Ts {
+    pub(crate) device: MlipDevice,
     pub(crate) method: Method,
     pub(crate) refine: Option<Method>,
     pub(crate) ts: Option<PathBuf>,
@@ -212,31 +244,48 @@ pub(crate) struct TsRsk {
 }
 
 impl Ts {
-    #[cfg(any(feature = "xtb", test))]
+    #[cfg(any(feature = "xtb", feature = "mlip", test))]
     pub(crate) fn target_method(&self) -> Method {
         self.refine.unwrap_or(self.method)
     }
 
     /// The selected solvent model, with the target method's energy correction.
-    #[cfg(feature = "xtb")]
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
     pub(crate) fn solvent(&self) -> Option<Solvent> {
         self.solvent.map(|(model, name)| {
             super::ts_solvent::worker(self.target_method().xtb_method(), model, name)
         })
     }
 
-    #[cfg(feature = "xtb")]
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
+    pub(crate) fn threads_per_worker(&self) -> u32 {
+        if self.target_method() == Method::Mlip && self.workers == 1 {
+            reshiki_xtb_jobs::threads(0)
+        } else {
+            1
+        }
+    }
+
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
+    pub(crate) fn ts_scf(&self) -> Option<ScfSettings> {
+        (self.target_method() != Method::Mlip)
+            .then(|| reshiki_xtb_jobs::scf::ts_settings(self.scf.clone().unwrap_or_default()))
+    }
+
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
     pub(crate) fn method_key(&self) -> &'static str {
         match self.target_method() {
             Method::Gxtb => "gxtb",
+            Method::Mlip => "orbmol-v2",
             _ => "gfn2",
         }
     }
 
-    #[cfg(feature = "xtb")]
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
     pub(crate) fn method_label(&self) -> &'static str {
         match self.target_method() {
             Method::Gxtb => "g-xTB",
+            Method::Mlip => "OrbMol-v2 FP32",
             _ => "GFN2-xTB",
         }
     }
@@ -465,6 +514,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
+        "simulate" => simulate(&options(spec, rest)?),
         "ts" if has_ts_option(spec, rest, "--animate") => {
             ts_movie(options(&commands::TS_MOVIE, rest)?)
         }
@@ -534,6 +584,181 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         }
         _ => Err(unknown_command(&lossy)),
     }
+}
+
+pub(super) fn mlip_device(value: Option<&OsStr>) -> Result<MlipDevice, String> {
+    match option_text("--device", value)? {
+        None | Some("auto") => Ok(MlipDevice::Auto),
+        Some("cpu") => Ok(MlipDevice::Cpu),
+        Some("gpu") => Ok(MlipDevice::Gpu),
+        _ => Err("--device must be auto, cpu or gpu".into()),
+    }
+}
+
+fn simulate(options: &Options) -> Result<Command, String> {
+    let file = options
+        .input
+        .as_ref()
+        .map(PathBuf::from)
+        .filter(|p| crate::crystal::extension_format(&extension(p)) == Some("xyz"))
+        .ok_or("simulate needs a .xyz or .extxyz file")?;
+    let task = match option_text("--task", options.task.as_deref())? {
+        None | Some("energy") => SimTask::Energy,
+        Some("gradient") => SimTask::Gradient,
+        Some("optimize") => SimTask::Optimize,
+        Some("cell-optimize") => SimTask::CellOptimize,
+        Some("frequencies") => SimTask::Frequencies,
+        Some("md") => SimTask::Md,
+        _ => {
+            return Err(
+                "--task must be energy, gradient, optimize, cell-optimize, frequencies or md"
+                    .into(),
+            );
+        }
+    };
+    let (model, method) = match option_text("--model", options.model.as_deref())? {
+        Some("polymer-ff") => ("polymer-ff", Method::Mlip),
+        Some("mace-mp-0b3") => ("mace-mp-0b3", Method::Mlip),
+        Some("gfn2") => ("gfn2", Method::Gfn2),
+        Some("gfnff") => ("gfnff", Method::Gfnff),
+        Some("gxtb") => ("gxtb", Method::Gxtb),
+        Some(id) => (
+            reshiki_mlip::find_catalog(id)
+                .ok_or_else(|| format!("unknown --model `{id}`"))?
+                .id,
+            Method::Mlip,
+        ),
+        None => return Err("simulate needs --model".into()),
+    };
+    let device = mlip_device(options.device.as_deref())?;
+    let fixed = matches!(model, "polymer-ff" | "mace-mp-0b3");
+    if fixed && !matches!(task, SimTask::Energy | SimTask::Gradient | SimTask::Md) {
+        return Err(format!(
+            "{model} supports energy, gradient and md at fixed cell"
+        ));
+    }
+    if model == "polymer-ff" && device == MlipDevice::Gpu {
+        return Err("polymer-ff runs on CPU. Use --device cpu or auto".into());
+    }
+    if model == "mace-mp-0b3" && device == MlipDevice::Cpu {
+        return Err("mace-mp-0b3 requires Metal. Use --device gpu or auto".into());
+    }
+    if method != Method::Mlip && device == MlipDevice::Gpu {
+        return Err("--device gpu requires an ML potential".into());
+    }
+    if task == SimTask::CellOptimize
+        && !reshiki_mlip::find_catalog(model).is_some_and(|m| m.periodic_capable)
+    {
+        return Err("--task cell-optimize needs a periodic ML potential such as orb-v3-conservative-20-omat".into());
+    }
+    let threads = optional_integer("--threads", options.threads.as_deref())?;
+    if threads.is_some_and(|n| !(1..=64).contains(&n)) {
+        return Err("--threads must be from 1 to 64".into());
+    }
+    let threads = if fixed {
+        let count = if model == "polymer-ff" { 1 } else { 4 };
+        if threads.is_some_and(|n| n != count) {
+            return Err(format!("Omit --threads for {model} or set it to {count}"));
+        }
+        count
+    } else {
+        reshiki_xtb_jobs::threads(threads.unwrap_or_default())
+    };
+    if options.steps.is_some()
+        && !matches!(
+            task,
+            SimTask::Optimize | SimTask::CellOptimize | SimTask::Md
+        )
+    {
+        return Err("--steps requires --task optimize, cell-optimize or md".into());
+    }
+    if task != SimTask::Md
+        && (options.temperature.is_some()
+            || options.temperature_schedule.is_some()
+            || options.timestep_fs.is_some()
+            || options.save_every.is_some()
+            || options.seed.is_some())
+    {
+        return Err(
+            "--temperature, --temperature-schedule, --timestep-fs, --save-every and --seed require --task md".into(),
+        );
+    }
+    let temperature = if let Some(schedule) = option_text(
+        "--temperature-schedule",
+        options.temperature_schedule.as_deref(),
+    )? {
+        if options.temperature.is_some() {
+            return Err("choose either --temperature or --temperature-schedule".into());
+        }
+        schedule
+            .parse()
+            .map_err(|e: &str| format!("--temperature-schedule: {e}"))?
+    } else {
+        let kelvin = option_text("--temperature", options.temperature.as_deref())?
+            .unwrap_or("300")
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .ok_or("--temperature must be finite and at least 0 K")?;
+        reshiki_xtb_jobs::periodic::MdTemperature::constant(kelvin)
+    };
+    let scheduled = temperature.scheduled_steps();
+    let steps = integer(
+        "--steps",
+        options.steps.as_deref(),
+        scheduled.unwrap_or(if task == SimTask::Md { 100 } else { 300 }),
+    )?;
+    if steps == 0 {
+        return Err("--steps must be at least 1".into());
+    }
+    if scheduled.is_some_and(|end| end != steps) {
+        return Err("--steps must match the final step in --temperature-schedule".into());
+    }
+    let timestep_fs = option_text("--timestep-fs", options.timestep_fs.as_deref())?
+        .unwrap_or(if model == "polymer-ff" { "0.5" } else { "1" })
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.)
+        .ok_or("--timestep-fs must be finite and positive")?;
+    let tight = match option_text("--convergence", options.convergence.as_deref())? {
+        None => false,
+        Some(_) if task != SimTask::Optimize => {
+            return Err("--convergence requires --task optimize".into());
+        }
+        Some("normal") => false,
+        Some("tight") => true,
+        Some(_) => return Err("--convergence must be normal or tight".into()),
+    };
+    let save_every = optional_integer("--save-every", options.save_every.as_deref())?;
+    if save_every == Some(0) {
+        return Err("--save-every must be at least 1".into());
+    }
+    let output = options
+        .output
+        .as_deref()
+        .map(|path| {
+            (!path.is_empty() && path != "-")
+                .then(|| PathBuf::from(path))
+                .ok_or("--out needs a file path")
+        })
+        .transpose()?;
+    Ok(Command::Simulate(Simulate {
+        file,
+        task,
+        model,
+        method,
+        device,
+        threads,
+        charge: charge(options.charge.as_deref())?,
+        uhf: uhf(options.uhf.as_deref())?,
+        steps,
+        temperature,
+        timestep_fs,
+        save_every,
+        tight,
+        seed: integer("--seed", options.seed.as_deref(), 42)?,
+        output,
+    }))
 }
 
 fn calc(options: &Options) -> Result<Command, String> {
@@ -1369,8 +1594,18 @@ fn ts(options: &Options) -> Result<Command, String> {
     let method = match option_text("--method", options.method.as_deref())? {
         None | Some("gfn2") => Method::Gfn2,
         Some("gxtb") => Method::Gxtb,
-        _ => return Err("--method must be gfn2 or gxtb".into()),
+        Some("orbmol-v2") => Method::Mlip,
+        _ => return Err("--method must be gfn2, gxtb or orbmol-v2".into()),
     };
+    let device = mlip_device(options.device.as_deref())?;
+    let scf = scf_settings(options, None)?;
+    if method == Method::Mlip {
+        if scf.is_some() || options.alpb.is_some() || options.gbsa.is_some() {
+            return Err("OrbMol-v2 TS searches do not use ALPB, GBSA or SCF settings".into());
+        }
+    } else if options.device.is_some() {
+        return Err("--device requires --method orbmol-v2 for TS searches".into());
+    }
     let refine = match option_text("--refine", options.refine.as_deref())? {
         None => None,
         Some("gxtb") => Some(Method::Gxtb),
@@ -1451,9 +1686,14 @@ fn ts(options: &Options) -> Result<Command, String> {
     .unwrap_or_else(|| reshiki_optimize::ts::TsOptions::default().images);
     let workers = count(options.workers.as_deref(), "--workers", 1, 8)?.unwrap_or_else(|| {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        4.min(cpus).min(images - 2)
+        if method == Method::Mlip {
+            1
+        } else {
+            4.min(cpus).min(images - 2)
+        }
     });
     Ok(Command::Ts(Ts {
+        device,
         method,
         refine,
         ts,
@@ -1466,7 +1706,7 @@ fn ts(options: &Options) -> Result<Command, String> {
         charge_explicit: options.charge.is_some(),
         uhf: uhf(options.uhf.as_deref())?,
         solvent,
-        scf: scf_settings(options, None)?,
+        scf,
         images,
         workers,
         remap_hydrogens: options.remap_hydrogens,
@@ -1852,6 +2092,13 @@ struct Options {
     seed: Option<OsString>,
     conventions: Option<OsString>,
     task: Option<OsString>,
+    save_every: Option<OsString>,
+    timestep_fs: Option<OsString>,
+    temperature: Option<OsString>,
+    temperature_schedule: Option<OsString>,
+    steps: Option<OsString>,
+    device: Option<OsString>,
+    model: Option<OsString>,
     alpb: Option<OsString>,
     gbsa: Option<OsString>,
     solvent_correction: Option<OsString>,
@@ -2012,6 +2259,13 @@ fn parse_options(
                 "--seed" => options.seed = Some(value),
                 "--conventions" => options.conventions = Some(value),
                 "--task" => options.task = Some(value),
+                "--save-every" => options.save_every = Some(value),
+                "--timestep-fs" => options.timestep_fs = Some(value),
+                "--temperature" => options.temperature = Some(value),
+                "--temperature-schedule" => options.temperature_schedule = Some(value),
+                "--steps" => options.steps = Some(value),
+                "--device" => options.device = Some(value),
+                "--model" => options.model = Some(value),
                 "--alpb" => options.alpb = Some(value),
                 "--gbsa" => options.gbsa = Some(value),
                 "--solvent-correction" => options.solvent_correction = Some(value),

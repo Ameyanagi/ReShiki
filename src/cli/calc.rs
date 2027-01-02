@@ -1,13 +1,13 @@
 //! CLI-only calculation sessions call the xTB worker directly.
 
-#[cfg(any(feature = "xtb", test))]
+#[cfg(any(feature = "xtb", feature = "mlip", test))]
 pub(super) struct Geometry {
     pub(super) numbers: Vec<u8>,
     pub(super) positions: Vec<[f64; 3]>,
 }
 
 /// Read exactly the first plain XYZ frame without rounding its coordinates.
-#[cfg(any(feature = "xtb", test))]
+#[cfg(any(feature = "xtb", feature = "mlip", test))]
 pub(super) fn xyz(input: impl std::io::BufRead) -> Result<Geometry, String> {
     let mut lines = input
         .lines()
@@ -67,7 +67,7 @@ pub(super) fn xyz(input: impl std::io::BufRead) -> Result<Geometry, String> {
     Ok(Geometry { numbers, positions })
 }
 
-#[cfg(any(feature = "xtb", test))]
+#[cfg(any(feature = "xtb", feature = "mlip", test))]
 pub(super) fn read_xyz(path: &std::path::Path) -> Result<Geometry, String> {
     use std::{
         fs::File,
@@ -369,7 +369,7 @@ pub(super) fn compute(
                 } else {
                     OrbitalOutput::None
                 },
-                cell_ang: None,
+                ..Compute::default()
             },
             &cancel,
         )

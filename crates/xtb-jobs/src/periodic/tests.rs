@@ -404,12 +404,14 @@ fn dynamics_keeps_every_atom_of_a_full_scientific_frame() {
         None,
         &[],
         &MdOptions {
-            temperature_k: 300.,
+            temperature: MdTemperature::constant(300.),
             timestep_fs: 0.5,
             friction_per_fs: 0.01,
             steps: 2,
             seed: 7,
         },
+        NonZeroUsize::MIN,
+        false,
         &Cancel::default(),
         &mut |_| {},
         |r| Ok(tethers(r, 5.0)),
@@ -426,7 +428,7 @@ fn dynamics_keeps_every_atom_of_a_full_scientific_frame() {
 #[test]
 fn velocity_verlet_limit_conserves_energy() {
     let opts = MdOptions {
-        temperature_k: 300.0,
+        temperature: MdTemperature::constant(300.0),
         timestep_fs: 0.5,
         friction_per_fs: 0.0,
         steps: 2000,
@@ -438,6 +440,8 @@ fn velocity_verlet_limit_conserves_energy() {
         None,
         &[],
         &opts,
+        NonZeroUsize::MIN,
+        false,
         &Cancel::default(),
         &mut |_| {},
         |r| Ok(tethers(r, 5.0)),
@@ -458,11 +462,120 @@ fn velocity_verlet_limit_conserves_energy() {
 }
 
 #[test]
+#[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
+fn gfn2_md_uses_tight_scf_by_default_and_respects_overrides() {
+    let executable = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
+    let run = |accuracy| {
+        let mut job = crate::run::tests::job();
+        job.optimize = false;
+        job.fixed.clear();
+        job.positions = vec![
+            [0., 0., 0.119262],
+            [0., 0.763239, -0.477047],
+            [0., -0.763239, -0.477047],
+        ];
+        job.scf.accuracy = accuracy;
+        run_nvt_md(
+            &executable,
+            job,
+            MdOptions {
+                temperature: MdTemperature::constant(300.),
+                timestep_fs: 0.5,
+                friction_per_fs: 0.,
+                steps: 10,
+                seed: 42,
+            },
+            &Cancel::default(),
+            |_| {},
+        )
+        .unwrap()
+    };
+    let default = run(None);
+    let tight = run(Some(0.01));
+    let previous = run(Some(1.0));
+    assert_eq!(default.scf_accuracy, Some(0.01));
+    assert_eq!(previous.scf_accuracy, Some(1.0));
+    for (a, b) in default.frames.iter().zip(&tight.frames) {
+        assert_eq!(a.forces_ev_per_ang, b.forces_ev_per_ang);
+    }
+    assert_ne!(
+        default.frames[10].forces_ev_per_ang,
+        previous.frames[10].forces_ev_per_ang
+    );
+}
+
+#[test]
+fn schedule_interpolates_ramps_holds_and_exact_endpoints() {
+    let schedule: MdTemperature = "0:0, 2:300, 4:300, 6:100".parse().unwrap();
+    assert_eq!(schedule.scheduled_steps(), Some(6));
+    assert_eq!(
+        (0..=6).map(|s| schedule.target_k(s)).collect::<Vec<_>>(),
+        [0., 150., 300., 300., 300., 200., 100.]
+    );
+    for invalid in [
+        "",
+        "0:25",
+        "5:5,10:10",
+        "0:1,0:2",
+        "0:1,2:0,1:1",
+        "0:1,2:NaN",
+        "0:1,2:inf",
+        "0:-1,1:0",
+        "0:1,1.5:5",
+        "0:1,2:4,",
+    ] {
+        assert!(invalid.parse::<MdTemperature>().is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn scheduled_bath_preserves_the_trajectory_across_holds_and_changes_noise_on_ramps() {
+    let run = |temperature, stride| {
+        nvt_md(
+            &[12.; 8],
+            line(8),
+            None,
+            &[],
+            &MdOptions {
+                temperature,
+                timestep_fs: 0.5,
+                friction_per_fs: 0.01,
+                steps: 8,
+                seed: 41,
+            },
+            NonZeroUsize::new(stride).unwrap(),
+            false,
+            &Cancel::default(),
+            &mut |_| {},
+            |r| Ok(tethers(r, 5.)),
+        )
+        .unwrap()
+    };
+    let fixed = run(MdTemperature::constant(300.), 1);
+    let hold = run("0:300,3:300,8:300".parse().unwrap(), 1);
+    let ramp = run("0:300,3:300,5:500,8:0".parse().unwrap(), 1);
+    let sparse = run("0:300,3:300,5:500,8:0".parse().unwrap(), 3);
+    for (a, b) in fixed.iter().zip(&hold) {
+        assert_eq!(a.positions_ang, b.positions_ang);
+        assert_eq!(a.kinetic_ev, b.kinetic_ev);
+    }
+    assert_eq!(ramp[3].positions_ang, fixed[3].positions_ang);
+    assert_ne!(ramp[4].positions_ang, fixed[4].positions_ang);
+    assert!(ramp[8].kinetic_ev > 0.);
+    for f in sparse {
+        assert_eq!(ramp[f.step].positions_ang, f.positions_ang);
+    }
+    let from_zero = run("0:0,4:0,8:300".parse().unwrap(), 1);
+    assert_eq!(from_zero[4].kinetic_ev, 0.);
+    assert!(from_zero[5].kinetic_ev > 0.);
+}
+
+#[test]
 fn langevin_thermostat_samples_the_target_temperature() {
     let n = 64;
     let target = 500.0;
     let opts = MdOptions {
-        temperature_k: target,
+        temperature: MdTemperature::constant(target),
         timestep_fs: 1.0,
         friction_per_fs: 0.05,
         steps: 6000,
@@ -474,6 +587,8 @@ fn langevin_thermostat_samples_the_target_temperature() {
         None,
         &[],
         &opts,
+        NonZeroUsize::MIN,
+        false,
         &Cancel::default(),
         &mut |_| {},
         |r| Ok(tethers(r, 5.0)),
@@ -499,7 +614,7 @@ fn periodic_md_keeps_frozen_atoms_still_and_reports_pressure() {
     let (positions, cell) = fcc(3.55);
     let fixed = [0];
     let opts = MdOptions {
-        temperature_k: 300.0,
+        temperature: MdTemperature::constant(300.0),
         timestep_fs: 1.0,
         friction_per_fs: 0.01,
         steps: 50,
@@ -511,6 +626,8 @@ fn periodic_md_keeps_frozen_atoms_still_and_reports_pressure() {
         Some(cell),
         &fixed,
         &opts,
+        NonZeroUsize::MIN,
+        false,
         &Cancel::default(),
         &mut |_| {},
         |r| Ok(morse_crystal(r, cell)),
@@ -534,12 +651,14 @@ fn md_is_deterministic_per_seed_and_free_of_drift() {
             None,
             &[],
             &MdOptions {
-                temperature_k: 300.0,
+                temperature: MdTemperature::constant(300.0),
                 timestep_fs: 1.0,
                 friction_per_fs: 0.0,
                 steps: 100,
                 seed,
             },
+            NonZeroUsize::MIN,
+            false,
             &Cancel::default(),
             &mut |_| {},
             // A force-free gas keeps its centre of mass still.
@@ -568,6 +687,112 @@ fn md_is_deterministic_per_seed_and_free_of_drift() {
 }
 
 #[test]
+fn sampled_md_matches_full_trajectory_and_callbacks_bit_for_bit() {
+    let (positions, cell) = fcc(3.55);
+    let run = |steps, save_every, stream| {
+        let mut callbacks = Vec::new();
+        let mut next_step = 0;
+        let mut evaluations = 0;
+        let frames = nvt_md(
+            &[63.5; 4],
+            positions.clone(),
+            Some(cell),
+            &[0],
+            &MdOptions {
+                temperature: MdTemperature::constant(300.0),
+                timestep_fs: 0.5,
+                friction_per_fs: 0.01,
+                steps,
+                seed: 7,
+            },
+            NonZeroUsize::new(save_every).unwrap(),
+            stream,
+            &Cancel::default(),
+            &mut |MdStep {
+                      step,
+                      saved: frame,
+                      positions_ang,
+                      temperature_k,
+                  }| {
+                assert_eq!(step, next_step);
+                assert_eq!(positions_ang.len(), positions.len());
+                assert!(temperature_k.is_finite());
+                next_step += 1;
+                if let Some(frame) = frame {
+                    assert_eq!(step, frame.step);
+                    callbacks.push(step);
+                }
+            },
+            |r| {
+                evaluations += 1;
+                Ok(morse_crystal(r, cell))
+            },
+        )
+        .unwrap();
+        assert_eq!(next_step, steps + 1);
+        assert_eq!(evaluations, steps + 1);
+        if stream {
+            assert_eq!(callbacks, [0, 3, 6, 9, 10]);
+            assert_eq!(frames.len(), 2);
+        } else {
+            assert_eq!(callbacks, frames.iter().map(|f| f.step).collect::<Vec<_>>());
+        }
+        frames
+    };
+    let bits = |f: &MdFrame| {
+        [
+            f.time_fs,
+            f.potential_ev,
+            f.kinetic_ev,
+            f.temperature_k,
+            f.fmax_ev_per_ang,
+            f.pressure_gpa.unwrap(),
+        ]
+        .into_iter()
+        .chain(f.positions_ang.iter().flatten().copied())
+        .chain(f.forces_ev_per_ang.iter().flatten().copied())
+        .map(f64::to_bits)
+        .collect::<Vec<_>>()
+    };
+    let full = run(10, 1, false);
+    let streamed = run(10, 3, true);
+    assert_eq!(bits(&streamed[0]), bits(&full[0]));
+    assert_eq!(bits(&streamed[1]), bits(&full[10]));
+    for (steps, stride, expected) in [
+        (10, 3, &[0, 3, 6, 9, 10][..]),
+        (10, 5, &[0, 5, 10]),
+        (10, 20, &[0, 10]),
+        (0, 3, &[0]),
+    ] {
+        let frames = run(steps, stride, false);
+        assert_eq!(frames.len(), expected.len());
+        for (frame, &step) in frames.iter().zip(expected) {
+            assert_eq!(frame.step, step);
+            assert_eq!(bits(frame), bits(&full[step]));
+        }
+    }
+}
+
+#[test]
+fn sampled_md_rejects_zero_interval_before_starting_worker() {
+    let result = run_nvt_md_sampled(
+        Path::new("unused"),
+        crate::run::tests::job(),
+        MdOptions {
+            temperature: MdTemperature::constant(300.0),
+            timestep_fs: 1.0,
+            friction_per_fs: 0.01,
+            steps: 10,
+            seed: 7,
+        },
+        0,
+        &Cancel::default(),
+        |_| panic!("unexpected progress"),
+    );
+    assert!(matches!(result, Err(Failure::Other(message)) if message.contains("save interval")));
+}
+
+#[test]
 fn md_cancels_between_steps_and_rejects_bad_options() {
     let cancel = Cancel::default();
     let mut seen = 0;
@@ -577,16 +802,24 @@ fn md_cancels_between_steps_and_rejects_bad_options() {
         None,
         &[],
         &MdOptions {
-            temperature_k: 300.0,
+            temperature: MdTemperature::constant(300.0),
             timestep_fs: 1.0,
             friction_per_fs: 0.01,
             steps: 100,
             seed: 0,
         },
+        NonZeroUsize::new(2).unwrap(),
+        false,
         &cancel,
-        &mut |frame| {
+        &mut |MdStep {
+                  step, saved: frame, ..
+              }| {
+            assert_eq!(
+                frame.map(|f| f.step),
+                step.is_multiple_of(2).then_some(step)
+            );
             seen += 1;
-            if frame.step == 3 {
+            if step == 3 {
                 cancel.cancel();
             }
         },
@@ -601,12 +834,14 @@ fn md_cancels_between_steps_and_rejects_bad_options() {
         None,
         &[],
         &MdOptions {
-            temperature_k: 300.0,
+            temperature: MdTemperature::constant(300.0),
             timestep_fs: 0.0,
             friction_per_fs: 0.01,
             steps: 1,
             seed: 0,
         },
+        NonZeroUsize::MIN,
+        false,
         &Cancel::default(),
         &mut |_| {},
         |r| Ok(tethers(r, 1.0)),
@@ -706,7 +941,7 @@ fn worker_cell_opt_and_md_on_orb_v3_omat() {
         &executable,
         job,
         MdOptions {
-            temperature_k: 300.0,
+            temperature: MdTemperature::constant(300.0),
             timestep_fs: 2.0,
             friction_per_fs: 0.02,
             steps: 20,

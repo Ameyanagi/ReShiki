@@ -66,6 +66,7 @@ pub(crate) enum Format {
     Mol,
     Rxn,
     Smiles,
+    Smarts,
     Rsmi,
     Inchi,
 }
@@ -83,6 +84,7 @@ impl Format {
             Self::Mol => "mol",
             Self::Rxn => "rxn",
             Self::Smiles => "smiles",
+            Self::Smarts => "smarts",
             Self::Rsmi => "rsmi",
             Self::Inchi => "inchi",
         }
@@ -103,6 +105,7 @@ impl Format {
             Self::Mol => "chemical/x-mdl-molfile",
             Self::Rxn => "chemical/x-mdl-rxnfile",
             Self::Smiles | Self::Rsmi => "chemical/x-daylight-smiles",
+            Self::Smarts => "text/plain",
             Self::Inchi => "chemical/x-inchi",
         }
     }
@@ -153,7 +156,7 @@ struct Exported {
 ///   become the warnings in order: the PNG size first, then the notice that
 ///   the drawing was preserved for review. The receipt's detail is the PNG
 ///   size. SVG uses `svg-office` for outlined text, or `svg` for live text.
-/// - cdxml, cdx, mol, rxn, smiles, rsmi and inchi: an engine `export`
+/// - cdxml, cdx, mol, rxn, smiles, smarts, rsmi and inchi: an engine `export`
 ///   request with the format set, as `App::export_drawing`
 ///   (src/app/files.rs) sends it. Its warnings become the warnings. No
 ///   output is [`ErrorKind::Failed`]; the app would save an empty file

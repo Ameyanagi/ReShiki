@@ -207,7 +207,11 @@ pub(crate) fn execute(
     } else {
         run
     };
-    let limits = Limits::default();
+    let limits = if run.job.optimize {
+        Limits::for_trajectory(run.job.threads, run.job.max_steps.unwrap_or(300))
+    } else {
+        Limits::default()
+    };
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(worker_failure)?;
     let outcome = run_on(
@@ -309,8 +313,7 @@ pub(crate) fn run_on(
     on_event: &mut impl FnMut(Event),
 ) -> Result<Completed, Failure> {
     let engine = hello
-        .engine
-        .clone()
+        .engine_for(run.job.method)
         .ok_or_else(|| worker_failure(Error::Unavailable))?;
     let spin_warning = open_molecule(executable, limits, session, &run.job, cancel)?;
     drive(run, engine, spin_warning, cancel, on_event, |request| {
@@ -608,7 +611,7 @@ fn final_request(job: &Job, positions: Option<&[f64]>) -> Compute {
         }),
         bond_orders: properties.bond_orders,
         orbitals: properties.orbitals,
-        cell_ang: None,
+        ..Compute::default()
     }
 }
 

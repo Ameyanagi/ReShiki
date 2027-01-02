@@ -1,0 +1,274 @@
+ReShiki MACE Metal inference
+============================
+
+ReShiki links these libraries on Apple Silicon Macs when built with
+the xtb or mlip feature. Users obtain model weights separately.
+The llmlip dependency enables parallel-blas and apple-metal. It omits
+the optional Orb feature and uses stock Rayon.
+
+llmlip.rs, revision 1929f8ab256257331092467f6bf90ebf1e22ba75
+https://github.com/mizukami-group/llmlip.rs
+e3nn-core-rs, revision 4ce6ae45a1940477d6322de6da7958e8b207897e
+https://github.com/mizukami-group/e3nn-core-rs
+
+The two projects supply the same MIT text. The packaged
+THIRD-PARTY-NOTICES.txt also contains the Apache-2.0 terms and llmlip's
+implementation notices. See licenses/rust/manifest.json for sources.
+
+MIT License
+
+Copyright (c) 2026 Mizukami Group and e3nn-core-rs contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+llmlip.rs LICENSE-THIRD-PARTY
+
+Numerical helper attribution
+============================
+
+Cephes-derived numerical approximations and coefficient tables occur in:
+- crates/llmlip/src/mace_polar.rs: polar_mace_erfc_cephes_positive,
+  polar_mace_polevl and polar_mace_p1evl.
+- crates/llmlip/src/blas_backend.rs: exp_ps_avx512 and exp_ps_avx2.
+
+Copyright 1984, 1987, 1988, 1992 by Stephen L. Moshier
+(ndtr/erfc source header retained by SciPy).
+The accompanying Cephes notice additionally retains the 1984, 1995, 2000
+copyright statement used by SciPy's bundled-license notice.
+
+This software includes numerical material derived from the Cephes Math Library.
+The Cephes notice and BSD-3-Clause conditions are reproduced verbatim in
+licenses/reference/cephes.txt from SciPy v1.15.0, commit
+6e246d0b54dd55dc69232a0caae6772228a7ac25, LICENSES_bundled.txt, Name: Cephes.
+Source: https://github.com/scipy/scipy/blob/6e246d0b54dd55dc69232a0caae6772228a7ac25/LICENSES_bundled.txt
+SciPy records distribution under BSD-3-Clause with permission from the author.
+Its original placeholders and wording have not been silently rewritten.
+
+Changes in this project: Rust scalar polynomial evaluation, shortened decimal
+coefficient literals, restricted positive erfc domain and underflow handling.
+The AVX-512 and AVX2 implementations use FMA exponential evaluation,
+conversion-based range reduction and clamping to [-88, 88]. AVX-512 uses
+scalef for reconstruction. AVX2 constructs the exponent bits and multiplies
+by the resulting scale. These are altered implementations. The erfc helper
+currently has no call sites. Both SIMD helpers serve the x86 parallel UMA path.
+
+The exponential constants also occur in Julien Pommier's sse_mathfun, with
+extensions by RJVB. Its unchanged copyright and zlib license notice is retained
+in licenses/reference/sse-mathfun.txt as a conservative additional attribution.
+Comparison: https://github.com/RJVB/sse_mathfun/blob/0f462645698320643decdb5f79d211733b2a97d6/sse_mathfun.h
+This records a verified correspondence, not proof that this particular revision
+was the file historically consulted. The Rust SIMD implementation differs as
+specified above. Any applicable upstream obligations remain in force.
+
+Retain these notices with source redistributions and include the required
+copyright/license/disclaimer text in documentation or other materials with
+binary redistributions. Original project contributions may remain MIT OR
+Apache-2.0; that choice does not remove the retained third-party conditions.
+
+For model implementation references and further third-party license texts,
+see docs/SOURCE_PROVENANCE.md and THIRD_PARTY_LICENSES.md.
+
+llmlip.rs licenses/reference/cephes.txt
+
+Name: Cephes
+Files: scipy/special/cephes/*
+License: 3-clause BSD
+  Distributed under 3-clause BSD license with permission from the author,
+  see https://lists.debian.org/debian-legal/2004/12/msg00295.html
+
+  Cephes Math Library Release 2.8:  June, 2000
+  Copyright 1984, 1995, 2000 by Stephen L. Moshier
+
+  This software is derived from the Cephes Math Library and is
+  incorporated herein by permission of the author.
+
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+      * Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+      * Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in the
+        documentation and/or other materials provided with the distribution.
+      * Neither the name of the <organization> nor the
+        names of its contributors may be used to endorse or promote products
+        derived from this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+  DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> BE LIABLE FOR ANY
+  DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+  (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+  ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+llmlip.rs licenses/reference/sse-mathfun.txt
+
+/* Copyright (C) 2010,2011  RJVB - extensions */
+/* Copyright (C) 2007  Julien Pommier
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  (this is the zlib license)
+*/
+
+
+e3nn-core-rs THIRD_PARTY_NOTICES.md
+
+# Third-party notices and scientific sources
+
+These sources define numerical reference behavior and data provenance.
+Upstream notices are preserved below. Numerical parity does not by itself
+establish whether source code was copied or translated. These notices do not
+claim an exhaustive authorship audit. The project license does not relicense
+upstream material or pretrained model weights. No pretrained weights are
+included in this repository.
+
+## Numerical references
+
+- [e3nn 0.6.0](https://github.com/e3nn/e3nn/tree/2aa7f58440a06b15352a2cbce01fa4c26f824969)
+  (MIT): spherical harmonics, tensor products, and convention fixtures.
+- [MACE 0.3.16](https://github.com/ACEsuit/mace/tree/4d2da09413ac1407f37cdbb6b81fa28e4c15655e)
+  (MIT): `mace_*` radial behavior, Agnesi transform, ZBL constants, and
+  `MACE_COVALENT_RADII` numerical parity.
+- [fairchem](https://github.com/FAIR-Chem/fairchem/tree/977a80328f2be44649b414a9907a1d6ef2f81e95)
+  (MIT): eSEN/UMA conventions targeted by `fairchem_esen_*` kernels. This is
+  the development reference revision for the license below, not a claim of
+  bundled upstream-generated fairchem fixtures or pretrained weights.
+
+## Scientific and data sources
+
+- J. F. Ziegler, J. P. Biersack and U. Littmark, *The Stopping and Range of
+  Ions in Solids*, Pergamon Press (1985): ZBL screening model. Constants here
+  follow MACE's parameterization, including its screening-length parameters.
+- B. Cordero et al., [Covalent radii revisited](https://doi.org/10.1039/B801115J),
+  Dalton Transactions (2008), 2832–2838. The immediate reference for the
+  119-entry radii table is MACE's use of
+  [ASE's covalent radii](https://ase.gitlab.io/ase/ase/data.html), including
+  placeholder values; not all entries are measured values from the paper.
+  This crate uses the [historical ASE missing-value convention](https://gitlab.com/ase/ase/-/blob/6cb8784ac1056b7b897822ff7b763a323d92a543/ase/data/__init__.py).
+  Index 0 and atomic numbers 97 through 118 use 0.20 Å as a placeholder.
+  ASE 3.30.0 instead supplies 2.00 Å for 97 through 118. These values
+  affect the numerical model. Do not replace the fixed table at build time.
+  The Atomic Simulation Environment (ASE) software is licensed under
+  [LGPL-2.1-or-later](https://gitlab.com/ase/ase/-/blob/master/LICENSE).
+  The project license does not grant separate rights in the scientific data.
+- [ACEpotentials.jl, JCP (2023)](https://doi.org/10.1063/5.0158783): radial
+  transformations, as cited by MACE's `AgnesiTransform`. This crate targets
+  MACE's numerical defaults and derivative behavior.
+
+## Upstream license texts
+
+These texts are preserved from the reference revisions above as attribution;
+they do not imply affiliation or endorsement.
+
+### e3nn
+
+```text
+MIT License
+
+Euclidean neural networks (e3nn) Copyright (c) 2020, The Regents of the
+University of California, through Lawrence Berkeley National Laboratory
+(subject to receipt of any required approvals from the U.S. Dept. of Energy),
+Ecole Polytechnique Federale de Lausanne (EPFL), Free University of Berlin
+and Kostiantyn Lapchevskyi. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MACE
+
+```text
+MIT License
+
+Copyright (c) 2022 ACEsuit/mace
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+```
+
+### fairchem
+
+```text
+# License
+
+MIT License
+
+Copyright (c) Meta, Inc. and its affiliates.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

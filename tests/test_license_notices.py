@@ -185,6 +185,29 @@ class LicenseNoticeTests(unittest.TestCase):
             with self.subTest(package=name):
                 self.assertNotIn(f"DEPENDENCY: {name}@".encode(), notices)
 
+    def test_apple_silicon_mace_links_and_collects_workspace_and_scientific_notices(self):
+        repository = Path(__file__).resolve().parents[1]
+        for feature in ("xtb", "mlip"):
+            with self.subTest(feature=feature):
+                metadata = json.loads(
+                    subprocess.check_output(
+                        [
+                            *("cargo", "metadata", "--locked", "--format-version", "1"),
+                            *("--features", feature, "--filter-platform", "aarch64-apple-darwin"),
+                        ],
+                        cwd=repository,
+                        text=True,
+                    )
+                )
+                scoped = dependency_metadata(metadata)
+                notices = consolidated_notices(repository, scoped)
+                for name in ("llmlip", "e3nn-core", "pulp-wasm-simd-flag"):
+                    self.assertIn(f"DEPENDENCY: {name}@".encode(), notices)
+                self.assertIn(b"llmlip implementation attribution", notices)
+                self.assertIn(b"Cephes Math Library Release 2.8", notices)
+                self.assertIn(b"Copyright (C) 2007  Julien Pommier", notices)
+                self.assertIn(b"Covalent radii revisited", notices)
+
     def test_git_naming_components_collect_complete_crate_local_terms(self):
         repository = Path(__file__).resolve().parents[1]
         metadata = json.loads(

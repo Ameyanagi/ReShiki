@@ -1,6 +1,6 @@
 //! XYZ searches use the drawing level's solvent names with either xTB model.
 use crate::qcdata::SolventModel;
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 use crate::qcdata::{Solvent, XtbMethod};
 use std::ffi::OsStr;
 
@@ -37,7 +37,7 @@ pub(super) fn parse(
     Ok(Some((model, name)))
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 pub(super) fn worker(method: XtbMethod, model: SolventModel, name: &str) -> Solvent {
     use reshiki_xtb_jobs::method;
     Solvent {
@@ -48,7 +48,7 @@ pub(super) fn worker(method: XtbMethod, model: SolventModel, name: &str) -> Solv
 
 /// Match the exact settings a GFN2 source writes, including its state and
 /// absence of a composite correction. Refinement sets its own correction.
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 pub(super) fn source(value: &serde_json::Value) -> Option<(SolventModel, &'static str)> {
     let model = serde_json::from_value(value.get("model")?.clone()).ok()?;
     let name = canonical(value.get("name")?.as_str()?)?;
@@ -56,7 +56,7 @@ pub(super) fn source(value: &serde_json::Value) -> Option<(SolventModel, &'stati
     (serde_json::to_value(expected).ok()? == *value).then_some((model, name))
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 pub(super) fn label((model, name): (SolventModel, &str)) -> String {
     match model {
         SolventModel::Alpb => name.to_owned(),

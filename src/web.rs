@@ -1199,7 +1199,7 @@ fn front_tab() -> Option<String> {
 }
 
 /// Replace the drawing in front with `data` read as `format`: `rsk`, `mol`,
-/// `smiles`, `inchi`, `cdxml`, `cdx`, `rxn`, `rsmi` or `auto`, titled `name`
+/// `smiles`, `smarts`, `inchi`, `cdxml`, `cdx`, `rxn`, `rsmi` or `auto`, titled `name`
 /// when given. With `document`, a tab ID exactly as `documents` lists it, only
 /// if that tab is in front. Resolves once the drawing is in the editor, which
 /// reports it to `onChange` as the host's; refuses if, before then, a newer
@@ -1383,7 +1383,7 @@ pub struct LoadResult {
     pub warnings: Vec<String>,
 }
 
-/// A drawing as `format`: `rsk`, `mol`, `smiles`, `inchi`, `cdxml`, `cdx`,
+/// A drawing as `format`: `rsk`, `mol`, `smiles`, `smarts`, `inchi`, `cdxml`, `cdx`,
 /// `rxn`, `rsmi`, or a figure (`svg`, `png` or `pdf`) as Export makes it. With
 /// `document`, a tab ID exactly as `documents` lists it, that tab even if it
 /// is behind; otherwise the tab in front when called. Refuses if that tab has
@@ -1998,7 +1998,7 @@ pub(crate) fn download(path: &Path, bytes: &[u8]) -> Result<(), String> {
         Some("cdxml") => "chemical/x-cdxml",
         Some("glb") => "model/gltf-binary",
         Some("stl") => "model/stl",
-        Some("smiles" | "rsmi" | "inchi") => "text/plain",
+        Some("smiles" | "smarts" | "rsmi" | "inchi") => "text/plain",
         _ => "application/octet-stream",
     };
     let options = web_sys::BlobPropertyBag::new();

@@ -55,6 +55,7 @@ fn chemical_atom(atom: &Atom) -> impl PartialEq + '_ {
         display: _,
         cip_label: _,
         steroid_label: _,
+        smarts,
         undefined_stereo: _,
         undefined_pseudoasymmetric: _,
         marks: _,
@@ -82,6 +83,7 @@ fn chemical_atom(atom: &Atom) -> impl PartialEq + '_ {
     } = atom;
     (
         (
+            smarts,
             id,
             element,
             position,
@@ -112,6 +114,7 @@ fn chemical_bond(bond: &crate::document::Bond, undirected: bool) -> impl Partial
         z_order: _,
         indicator: _,
         cip_label: _,
+        smarts,
         undefined_stereo: _,
         double_position: _,
         secondary_display: _,
@@ -134,6 +137,7 @@ fn chemical_bond(bond: &crate::document::Bond, undirected: bool) -> impl Partial
     };
     (
         (
+            smarts,
             highlight_style,
             ring_arc,
             !undirected && *projection,

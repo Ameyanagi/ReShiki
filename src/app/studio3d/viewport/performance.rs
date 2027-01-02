@@ -8,6 +8,49 @@ use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer:
 use iced::widget::canvas::Program;
 use std::hint::black_box;
 
+#[cfg(feature = "xtb")]
+#[tokio::test]
+async fn live_md_bypasses_single_use_tiles_and_restores_static_shading() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+    let bounds = Rectangle::with_size(Size::new(380., 310.));
+    let mut silicon = Structure::preset(Preset::Silicon);
+    silicon.bake_supercell([3; 3]).unwrap();
+    let studio = Studio::new(None, silicon, None, None, [1; 3]);
+    let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+    let state = ViewportState::default();
+    for live in [true, false] {
+        vp.live_md = live;
+        renderer.reset(bounds);
+        let start = std::time::Instant::now();
+        let layers = vp.draw_frame(&state, &renderer, &Theme::Light, bounds);
+        eprintln!("216 Si, live={live}, geometry {:?}", start.elapsed());
+        assert_eq!(
+            crate::canvas::model_images_of(studio.image_owner) == 0,
+            live
+        );
+        for layer in layers {
+            renderer.draw_geometry(layer);
+        }
+        let pixels =
+            Headless::screenshot(&mut renderer, Size::new(380, 310), 1., iced::Color::WHITE);
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] < 190)
+                .count()
+                > 500
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "release-mode Studio motion benchmark"]
 async fn manual_studio_motion() {

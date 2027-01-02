@@ -283,6 +283,12 @@ fn apply_entry(
         return Err("Use a single line of printable text".into());
     }
     let text = text.trim();
+    if doc.atom(id).is_some_and(|atom| atom.smarts.is_some()) {
+        let mut result = doc.clone();
+        result.atom_mut(id).ok_or("Missing query atom")?.smarts = Some(text.to_owned());
+        result.validate()?;
+        return Ok(result);
+    }
     if allow_generic
         && mode != Mode::Text
         && !catalog_text(text)

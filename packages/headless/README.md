@@ -115,10 +115,10 @@ await init(new URL("/assets/reshiki_web_bg.wasm", location.href));
 
 `data` is a string or a `Uint8Array`; `cdx` input must be bytes.
 
-- Input formats: `rsk` (a ReShiki drawing), `mol`, `smiles`, `inchi`, `cdxml`,
+- Input formats: `rsk` (a ReShiki drawing), `mol`, `smiles`, `smarts`, `inchi`, `cdxml`,
   `cdx`, `rxn`, `rsmi` (reaction SMILES) and `auto`, which tells the text
   formats apart.
-- Output formats: `rsk`, `mol`, `smiles`, `inchi`, `cdxml`, `rxn`, `rsmi` and
+- Output formats: `rsk`, `mol`, `smiles`, `smarts`, `inchi`, `cdxml`, `rxn`, `rsmi` and
   `svg` (strings), and `cdx`, `png` and `pdf` (bytes). `svg`, `png` and `pdf`
   are figures as the desktop's Export makes them.
 - `reshiki` is accepted wherever `rsk` is: it is the name the MCP tools and

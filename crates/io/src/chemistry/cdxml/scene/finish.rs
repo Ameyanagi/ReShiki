@@ -116,6 +116,7 @@ impl CdxmlScene {
                 display: Default::default(),
                 cip_label: None,
                 steroid_label: None,
+                smarts: None,
                 undefined_stereo: false,
                 undefined_pseudoasymmetric: false,
                 purpose: Default::default(),

@@ -117,6 +117,14 @@ pub fn models_dir() -> Option<PathBuf> {
     Some(dirs.data_local_dir().join("mlip-models"))
 }
 
+/// Converted MP-0b3 model directory, installed separately from Orb checkpoints.
+pub fn mace_model_dir() -> Option<PathBuf> {
+    std::env::var_os("RESHIKI_MACE_MODEL")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(models_dir()?.join("mace_mp0b_runtime.e3rs")))
+}
+
 /// Stream-hash a file with SHA-256 and return lowercase hex.
 pub fn file_sha256(path: impl AsRef<Path>) -> io::Result<String> {
     let mut file = File::open(path)?;

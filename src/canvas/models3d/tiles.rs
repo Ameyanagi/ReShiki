@@ -288,7 +288,6 @@ impl ModelImage {
     }
 
     /// What the image shows.
-    #[cfg(all(test, feature = "xtb"))]
     pub(crate) fn primitives(&self) -> &[Primitive] {
         &self.run
     }

@@ -275,10 +275,20 @@ impl Child {
         self.errors_closed |= count == 0 && !bytes.is_empty();
         Ok(count)
     }
-    /// Wait for output or diagnostics, bounded by the caller's supervision
-    /// interval. Pipes already drained to EOF do not cause repeated wakeups.
-    pub fn wait_for_output(&self, timeout: std::time::Duration) -> io::Result<()> {
+    /// Watch stdin only while a request is pending. A writable pipe would
+    /// otherwise wake every wait while the worker computes its response.
+    pub fn wait_for_io(&self, timeout: std::time::Duration, input_pending: bool) -> io::Result<()> {
         let mut descriptors = [
+            libc::pollfd {
+                fd: self
+                    .raw
+                    .stdin
+                    .as_ref()
+                    .filter(|_| input_pending)
+                    .map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLOUT,
+                revents: 0,
+            },
             libc::pollfd {
                 fd: self
                     .raw
@@ -302,7 +312,7 @@ impl Child {
         ];
         // Round down so readiness waiting cannot extend a request deadline.
         let milliseconds = timeout.as_millis().min(i32::MAX as u128) as i32;
-        // SAFETY: both descriptors borrow this owned child for the duration of
+        // SAFETY: the descriptors borrow this owned child for the duration of
         // poll; its fixed-size writable array remains live and correctly sized.
         let result = unsafe {
             libc::poll(

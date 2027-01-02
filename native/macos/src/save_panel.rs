@@ -27,7 +27,7 @@ pub struct Format {
 struct Picker {
     panel: Retained<NSSavePanel>,
     description: Retained<NSTextField>,
-    formats: [Format; 4],
+    formats: [Format; 7],
     extension: Cell<&'static str>,
     filename_change: RefCell<Option<FilenameChange>>,
 }
@@ -211,7 +211,7 @@ pub fn choose(
     window: &(impl HasWindowHandle + ?Sized),
     name: &str,
     directory: Option<&Path>,
-    formats: [Format; 4],
+    formats: [Format; 7],
 ) -> Result<oneshot::Receiver<Option<SavePath>>, String> {
     let main = MainThreadMarker::new().ok_or("The Save panel needs the main thread")?;
     let handle = window.window_handle().map_err(|e| e.to_string())?;

@@ -1956,3 +1956,25 @@ fn wave_zero_unstyled_paste_uses_the_target_canvas_ink() {
     let ink = reshiki::canvas_theme::atom_color(&app.tab.doc, &app.tab.doc.atoms[2]);
     assert_eq!(CanvasTheme::Dark.color(ink), [255; 3]);
 }
+
+#[tokio::test]
+async fn copy_as_smarts_uses_selected_query_or_whole_drawing() {
+    for selected in [true, false] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = reshiki::smarts::read("[#6;R](=[#8]).[N,O]").unwrap();
+        if selected {
+            app.tab.selected = app.tab.doc.atoms.iter().take(2).map(|a| a.id).collect();
+        }
+        let (key, copy) = prepared_text(app.copy_as(CopyFormat::Smarts)).await;
+        assert_eq!(key.format, CopyFormat::Smarts);
+        assert_eq!(
+            copy.text(),
+            Some(if selected {
+                "[#6;R]=[#8]"
+            } else {
+                "[#6;R]=[#8].[N,O]"
+            })
+        );
+    }
+}

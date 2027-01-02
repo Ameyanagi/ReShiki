@@ -41,7 +41,7 @@ pub(crate) fn schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "format": {"type": "string", "enum": IMPORT_FORMATS, "description": "rsmi is reaction SMILES; cdx takes the binary file as base64 text; reshiki (also rsk) takes a native ReShiki drawing's JSON; name takes a chemical name such as caffeine or 2-methylpropan-1-ol, parsed offline; auto tells SMILES, MOL, RXN, reaction SMILES, InChI and CDXML apart and never reads text as a name."},
+            "format": {"type": "string", "enum": IMPORT_FORMATS, "description": "Use smarts for queries, rsmi for reaction SMILES, cdx for base64, reshiki or rsk for drawing JSON and name for offline chemical names. auto detects SMILES, MOL, RXN, reaction SMILES, InChI and CDXML."},
             "text": {"type": "string", "description": "At most max_text_bytes, or max_cdx_base64 for cdx; info reports both."},
         },
         "required": ["format", "text"],
@@ -55,6 +55,7 @@ pub(crate) fn schema() -> Value {
 pub(crate) enum Format {
     Auto,
     Smiles,
+    Smarts,
     Mol,
     Rxn,
     Rsmi,
@@ -74,6 +75,7 @@ impl Format {
         match self {
             Self::Auto => "auto",
             Self::Smiles => "smiles",
+            Self::Smarts => "smarts",
             Self::Mol => "mol",
             Self::Rxn => "rxn",
             Self::Rsmi => "rsmi",

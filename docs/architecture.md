@@ -170,13 +170,14 @@ Enhanced stereo groups are identified by `(kind, number)` across the whole drawi
 
 `VERSION` in `crates/model/src/document.rs` is the newest format this build
 reads. Its doc comment holds the table below; update both together.
-`Document::file_version` selects version 65 for explicit coordination
+`Document::file_version` selects version 66 for SMARTS atom or bond predicates,
+65 for explicit coordination
 stereochemistry, 64 for custom Strong or Tint swatches in the embedded
 theme, 63 for coordination polyhedra, 62 for solid dative contacts, 61 for
 custom orbital phase colors, and 60 for double and triple bonds across a
 unit-cell boundary. A single boundary bond keeps its existing
 representation and does not raise the version. For drawings without features
-from versions 41–65, the app selects version 40 for the drawing elements and
+from versions 41–66, the app selects version 40 for the drawing elements and
 styling, or when a property caption sets its own decimal places for Mol. Wt. or
 Exact Mass. It selects version 39 when a property caption has a name
 line or a custom name, version 38 when a property caption is linked
@@ -260,6 +261,7 @@ or the whole style is absent, readers use 1.1 pt.
 | 63      | Coordination polyhedra in crystal models.                                                      |
 | 64      | Custom Strong and Tint swatches in an embedded color theme.                                    |
 | 65      | Explicit coordination stereochemistry.                                                         |
+| 66      | Editable SMARTS atom and bond predicates.                                                      |
 
 ## Chemistry requests
 
@@ -358,6 +360,8 @@ MOL import runs in Rust on a blocking task. The reader in `crates/io/src/chemist
 `reference/molfile_drawing.rs` compares complete drawing states and editable output, including full CIP results. `reference/engine_migration.rs` compares complete import responses. Default MOL imports complete without Python. The retained bridge tests forbid native parsing, sanitization, stereo assignment, Kekulé/wedge generation and drawing conversion for prepared imports. Its signed ring-stereo transport uses a bounded, version-checked native binary property block because Python has no atomic integer-vector setter.
 
 Substance-group parsing checks members, crossing bonds, attachments, defaults and continued data fields. Chemistry-changing records run in native order, including charge/H overrides, aromatic H counts and conversion of unspecified/query bonds to coordinate bonds. Coordinate-bond replacement adjusts explicit H on both endpoints and clears bond stereo. Tests cover both accepted and rejected records, native numeric-field behavior, nonsequential bookmarks and bounded default expansion.
+
+Explicit SMARTS import uses the same parser to retain top-level atom and bond tokens. The editor displays atom predicates on wildcard vertices. An omitted bond predicate remains distinct from an explicit single bond. Native version 66 keeps both kinds of predicate, and the SMARTS writer traverses the edited graph. The [supported subset](agent-cli.md#smarts-queries) applies to standalone queries. The MOL substance-group reader retains its existing restrictions.
 
 `reference/smarts.rs` compares query acceptance and atom counts with direct RDKit parsing. Coverage includes recursive and Boolean queries, range expressions, isotope/H/charge syntax, chiral permutations, ring closures, names and UTF-8 boundaries. CX extensions validate coordinates, escaped labels, atom properties, bond references, stereo groups, link nodes, variable attachments and substance groups. Branches and negation chains are iterative; recursive queries, input size and atom counts have explicit limits. The same query corpus also runs through native MOL substance groups, without skipped parser cases. This validator does not replace query matching or the SMILES importer.
 
@@ -536,7 +540,7 @@ flowchart LR
 - `HeadlessHost` owns session documents in memory. Its executor bounds concurrency, queueing and deadlines; every edit is one atomic store commit. P2 adds an `AppHost` for drawings open in the app.
 - Operations call the same `LocalEngine`, composition and export code as the app. Only `file_open` and `file_save` touch files, through `access`, which resolves each request against directory handles opened once at startup.
 - `reshiki --cli` runs each command on an in-process `HeadlessHost` through the same `ToolHost::call`, and reads and writes its command-line paths with the user's own permissions.
-- `src/cli/commands.rs` holds one table of commands and their options. It drives the parser in `src/cli/args.rs`, the help text and `reshiki --cli help --json`. `src/cli/reference.rs` renders [the agent reference](agent-reference.md) from the help, the tool catalog and the schemas (`cargo run --example agent_reference -- docs/agent-reference.md`), and a test fails when the committed page is out of date. `src/cli/skill.rs` writes the [Agent Skill](agent-skill.md); `src/cli/io.rs` is the only module in `src/cli` that touches the filesystem.
+- `src/cli/commands.rs` holds one table of commands and their options. It drives the parser in `src/cli/args.rs`, the help text and `reshiki --cli help --json`. `src/cli/reference.rs` renders [the agent reference](agent-reference.md) from the help, the tool catalog and the schemas (`cargo run --example agent_reference -- docs/agent-reference.md`), and a test fails when the committed page is out of date. `src/cli/skill.rs` writes the [Agent Skill](agent-skill.md); `src/cli/io.rs` provides shared file utilities, including atomic output for simulation trajectories. Calculation commands also read geometry files and manage job directories directly.
 - The experimental API stays out of the published Rust API: `reshiki_agent::ops` is `#[doc(hidden)]` and `reshiki-mcp` is an unpublished crate.
 
 Budgets, containment and residual risks are recorded in [runtime safety](runtime-safety.md#agent-api-p1-experimental).
