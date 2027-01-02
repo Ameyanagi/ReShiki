@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=ReShiki
+GenericName=Chemical drawing
+Comment=Draw molecules, reactions and publication figures
+Exec=reshiki --open %F
+Icon=reshiki
+Terminal=false
+Categories=Science;Chemistry;Graphics;
+Keywords=chemistry;molecule;structure;reaction;SMILES;
+MimeType=application/x-reshiki-drawing;application/x-reshiki-3d;
+StartupNotify=true
+StartupWMClass=reshiki

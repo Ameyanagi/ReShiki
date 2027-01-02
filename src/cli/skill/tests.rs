@@ -162,6 +162,37 @@ async fn default_executable_is_used_as_returned_by_current_exe() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_appimage_is_recorded_by_its_own_path() {
+    let resolve = |executable: &str, appdir: Option<&str>, appimage: Option<&str>| {
+        super::lasting_executable(
+            executable.into(),
+            appdir.map(Into::into),
+            appimage.map(Into::into),
+        )
+    };
+    let mounted = "/tmp/.mount_reshikAbCdEf/usr/bin/reshiki";
+    let mount = Some("/tmp/.mount_reshikAbCdEf");
+    let file = Some("/home/user/reshiki.AppImage");
+    assert_eq!(
+        resolve(mounted, mount, file),
+        std::path::Path::new("/home/user/reshiki.AppImage")
+    );
+    // Installed, but started from a terminal or editor that is an AppImage.
+    for (executable, appdir, appimage) in [
+        ("/usr/bin/reshiki", mount, file),
+        ("/usr/bin/reshiki", Some(""), file),
+        (mounted, mount, None),
+        (mounted, None, file),
+    ] {
+        assert_eq!(
+            resolve(executable, appdir, appimage),
+            std::path::Path::new(executable)
+        );
+    }
+}
+
 #[tokio::test]
 async fn missing_parent_or_a_file_parent_creates_nothing() {
     let folder = tempfile::tempdir().unwrap();

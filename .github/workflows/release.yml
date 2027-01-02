@@ -333,7 +333,7 @@ jobs:
       - &desktop_linux
         name: Install Linux libraries
         if: matrix.artifact == 'linux-arm64'
-        run: sudo apt-get update && sudo apt-get install -y binutils libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libfontconfig1-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y binutils squashfs-tools libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libfontconfig1-dev libudev-dev
       - &desktop_rust
         run: rustup toolchain install 1.99.1 --profile minimal --target ${{ matrix.target }}
       - run: rustup default 1.99.1
@@ -374,7 +374,7 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
           RELEASE_TAG: ${{ needs.validate.outputs.nightly_version != '' && format('nightly-{0}', needs.validate.outputs.nightly_version) || github.event_name == 'push' && github.ref_name || '' }}
-        run: uv run --no-project --isolated --python 3.12.15 python scripts/build_release.py --target ${{ matrix.target }} --installer
+        run: uv run --no-project --with certifi==2026.11.20 --isolated --python 3.12.15 python scripts/build_release.py --target ${{ matrix.target }} --installer
       # Symbols for crash reports; a workflow artifact, never a release download.
       # The published build has its own profile folder, so the cargo test steps
       # below (release profile) cannot replace them.
@@ -748,7 +748,7 @@ jobs:
           fi
           args=(--latest)
           if [[ "$RELEASE_TAG" == *-* ]]; then args=(--prerelease --latest=false); fi
-          gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes-file notes.md "${args[@]}" *.zip *.tar.gz *.dmg *-setup.exe *-source.tar.gz.sha256 SHA256SUMS
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes-file notes.md "${args[@]}" *.zip *.tar.gz *.dmg *-setup.exe *.deb *.AppImage *-source.tar.gz.sha256 SHA256SUMS
   # docs.yml copies the web-demo asset into the site on every deploy.
   web_demo:
     needs: publish

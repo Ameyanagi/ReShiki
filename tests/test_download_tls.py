@@ -96,6 +96,7 @@ class DownloadTLSTests(unittest.TestCase):
                 "scripts/build_tabler_icons.py",
                 "scripts/check_vendor.py",
                 "scripts/inchi_source.py",
+                "scripts/linux_packages.py",
                 "scripts/regenerate_cdx_schema.py",
                 "scripts/regenerate_nmr.py",
                 "scripts/setup_linux_depict_reference.py",

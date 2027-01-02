@@ -37,6 +37,8 @@ of adaptations, copyright notices, and license texts are recorded in:
   vendor/zune-jpeg/        Modified JPEG dependency and its upstream notices
   vendor/usvg/            Variable-font weight support in the SVG dependency
   vendor/svg2pdf/         Variable-font PDF instances and upstream notices
+  packaging/linux/appimage-runtime.txt  AppImage runtime at the start of the Linux
+                          AppImage only (MIT, with libfuse under LGPL-2.1)
   gif 0.14.2              Animated GIF encoding (MIT OR Apache-2.0)
                           https://github.com/image-rs/image-gif
   objc2 / block2          Native macOS H.264/MP4 export bindings (MIT)

@@ -1,0 +1,18 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ReShiki
+Source: https://github.com/Ameyanagi/ReShiki
+Comment: The program contains third-party code and data under their own
+ licenses, among them axtb under LGPL-3.0-or-later. LICENSE, NOTICE and
+ THIRD-PARTY-NOTICES.txt in the Licenses folder beside this file list them
+ with their license texts. README.txt says where the corresponding source is.
+
+Files: *
+Copyright: 2026 Ameyanagi and ReShiki contributors
+License: Expat or Apache-2.0
+
+License: Expat
+ The text is in Licenses/LICENSE-MIT beside this file.
+
+License: Apache-2.0
+ The text is in Licenses/LICENSE-APACHE beside this file. On Debian systems
+ it is also in /usr/share/common-licenses/Apache-2.0.

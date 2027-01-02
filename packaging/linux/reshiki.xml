@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-reshiki-drawing">
+    <comment>ReShiki drawing</comment>
+    <icon name="reshiki"/>
+    <glob pattern="*.rsk"/>
+    <glob pattern="*.reshiki"/>
+    <glob pattern="*.moruno"/>
+  </mime-type>
+  <mime-type type="application/x-reshiki-3d">
+    <comment>ReShiki 3D structure</comment>
+    <icon name="reshiki"/>
+    <glob pattern="*.rsk3d"/>
+  </mime-type>
+</mime-info>

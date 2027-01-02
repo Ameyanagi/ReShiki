@@ -73,13 +73,13 @@ class ReleaseDownloadTests(unittest.TestCase):
     def test_stable_and_nightly_tables_link_every_verified_asset(self):
         # Nightlies have no Intel macOS DMG or ZIP.
         for tag, version, count in (
-            ("v0.17.1", "0.17.1", 17),
-            ("v0.17.1-nightly.1", "0.17.1-nightly.1", 17),
-            ("nightly-0.17.1-nightly.1", "0.17.1-nightly.1", 9),
+            ("v0.17.1", "0.17.1", 21),
+            ("v0.17.1-nightly.1", "0.17.1-nightly.1", 21),
+            ("nightly-0.17.1-nightly.1", "0.17.1-nightly.1", 13),
             (
                 "nightly-0.9.1-nightly.20260929.36501221724.1",
                 "0.9.1-nightly.20260929.36501221724.1",
-                9,
+                13,
             ),
         ):
             with self.subTest(tag=tag):
@@ -113,7 +113,10 @@ class ReleaseDownloadTests(unittest.TestCase):
                     self.assertNotIn("Setup EXE", section)
                     self.assertNotIn(".dmg", section)
                     self.assertIn('name="reshiki-lite-downloads"', notes)
-                self.assertEqual("not made for Intel Macs" in notes, count == 9)
+                self.assertEqual("not made for Intel Macs" in notes, nightly)
+                for suffix in (".deb", ".AppImage"):
+                    for arch in ("x64", "arm64"):
+                        self.assertIn(f"reshiki-{version}-linux-{arch}{suffix}", linked)
                 self.assertIn("Source code with xTB", notes)
                 self.assertIn("Windows and Linux downloads are unsigned", notes)
                 self.assertIn("/releases/latest", notes)

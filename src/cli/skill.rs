@@ -9,7 +9,7 @@ use super::{
     io,
 };
 use serde_json::{Map, json};
-use std::io::Write;
+use std::{io::Write, path::PathBuf};
 use template::{SkillInputs, render_skill_md};
 
 /// The skill's entry point, with the frontmatter and the workflow.
@@ -57,17 +57,35 @@ fn files(inputs: &SkillInputs) -> Vec<(&'static str, Vec<u8>)> {
     .collect()
 }
 
+/// The path to start this ReShiki again later. An AppImage runs from a mount
+/// that is gone when it exits, so use the file itself. Programs started from
+/// another AppImage inherit its variables; those are ignored.
+fn lasting_executable(
+    executable: PathBuf,
+    appdir: Option<PathBuf>,
+    appimage: Option<PathBuf>,
+) -> PathBuf {
+    match (appdir, appimage) {
+        (Some(mount), Some(file)) if mount.is_absolute() && executable.starts_with(&mount) => file,
+        _ => executable,
+    }
+}
+
 /// Resolve the executable as returned by current_exe, render and write the
 /// skill, then optionally publish one labelled receipt. Never canonicalize:
 /// Windows verbatim paths are unsuitable for many shells and MCP clients.
 pub(crate) fn run(skill: Skill, out: &mut dyn Write) -> Result<(), CliError> {
     let executable = match skill.executable {
         Some(path) => path,
-        None => std::env::current_exe().map_err(|error| {
-            CliError::Failed(format!(
-                "cannot find this executable: {error}; pass --executable PATH"
-            ))
-        })?,
+        None => lasting_executable(
+            std::env::current_exe().map_err(|error| {
+                CliError::Failed(format!(
+                    "cannot find this executable: {error}; pass --executable PATH"
+                ))
+            })?,
+            std::env::var_os("APPDIR").map(PathBuf::from),
+            std::env::var_os("APPIMAGE").map(PathBuf::from),
+        ),
     };
     let invalid_path = "this executable's path is not UTF-8 or contains control characters; pass --executable PATH";
     let executable = executable
